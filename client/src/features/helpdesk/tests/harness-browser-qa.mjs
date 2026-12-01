@@ -34,7 +34,7 @@ try {
     await page.goto(base+"/rooms/6");
     const launcher=page.getByRole("button",{name:"Trò chuyện với StudioHub AI",exact:true});
     await launcher.click();const panel=page.locator("#studiohub-helpdesk");
-    await expect(panel).toContainText("chế độ khách");await expect(panel.locator("textarea")).toHaveCount(1);
+    await expect(panel).toContainText("Khách · Khám phá Studio");await expect(panel.locator("textarea")).toHaveCount(1);
     const restored=page.waitForResponse(r=>r.url().endsWith("/api/helpdesk/conversations/current"));
     loggedIn=true;await page.evaluate(()=>window.dispatchEvent(new Event("focus")));await restored;
     await launcher.click();await expect(panel).toBeVisible();
@@ -50,7 +50,7 @@ try {
     await expect(panel.getByRole("log")).toContainText("phòng 6");await expect(panel.getByRole("log")).toContainText("phòng 15");expect(creates).toBe(1);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
     loggedIn=false;await page.evaluate(()=>window.dispatchEvent(new Event("studiohub:session-expired")));await launcher.click();
-    await expect(panel).toContainText("chế độ khách");await expect(panel).not.toContainText("Thông tin đã xác minh");
+    await expect(panel).toContainText("Khách · Khám phá Studio");await expect(panel).not.toContainText("Thông tin đã xác minh");
     scenarios++;await context.close();
   }
   expect(errors).toEqual([]);console.log(JSON.stringify({scenarios,pageErrors:errors.length,loginRequired:true,sameConversationAcrossPages:true,currentRoomContext:true,resumeAfterReload:true,identityReset:true,reducedMotion:true,provider:"none",sessionAndAgent:"fixtures"}));

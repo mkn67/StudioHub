@@ -38,7 +38,7 @@ try {
   const launcher = guestPage.getByRole("button", { name: "Mở hỗ trợ StudioHub", exact: true });
   await launcher.click();
   const helpdeskPanel = guestPage.locator("#studiohub-helpdesk");
-  await expect(helpdeskPanel).toContainText("chế độ khách");
+  await expect(helpdeskPanel).toContainText("Khách · Khám phá Studio");
   await expect(helpdeskPanel.locator("textarea")).toBeEnabled();
 
   const convPromise = guestPage.waitForResponse(
