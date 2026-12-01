@@ -3,6 +3,7 @@ import "@fontsource-variable/bricolage-grotesque";
 import "@fontsource/dm-mono/400.css";
 import "@fontsource/dm-mono/500.css";
 import "@fontsource/ibm-plex-mono/vietnamese-400.css";
+import "./tokens.css";
 import "./globals.css";
 import "./editorial.css";
 import "./marketplace-soft.css";

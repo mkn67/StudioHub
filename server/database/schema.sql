@@ -268,6 +268,9 @@ CREATE TABLE IF NOT EXISTS bookings (
     expires_at DATETIME NULL,
     completed_at DATETIME NULL,
     policy_snapshot JSON NULL,
+    reschedule_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    overtime_minutes SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    overtime_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
     request_key VARCHAR(100) NULL,
     request_hash CHAR(64) NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -425,5 +428,31 @@ CREATE TABLE IF NOT EXISTS booking_refunds (
     CONSTRAINT fk_booking_refund_payment FOREIGN KEY (payment_id) REFERENCES payments(payment_id) ON DELETE RESTRICT,
     CONSTRAINT fk_booking_refund_booking FOREIGN KEY (booking_id) REFERENCES bookings(booking_id) ON DELETE RESTRICT,
     INDEX idx_booking_refunds_booking (booking_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 22. Bảng notifications: Thông báo trong ứng dụng
+CREATE TABLE IF NOT EXISTS notifications (
+    notification_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    type VARCHAR(60) NOT NULL,
+    title VARCHAR(180) NOT NULL,
+    body TEXT NOT NULL,
+    link VARCHAR(255) NULL,
+    is_read TINYINT(1) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_notifications_user FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE,
+    INDEX idx_notifications_user_unread (user_id, is_read, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 23. Bảng password_reset_requests: Yêu cầu đặt lại mật khẩu chế độ sandbox
+CREATE TABLE IF NOT EXISTS password_reset_requests (
+    reset_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    code_hash CHAR(64) NOT NULL,
+    expires_at DATETIME NOT NULL,
+    used_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_password_reset_user FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE,
+    INDEX idx_password_reset_user_exp (user_id, expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

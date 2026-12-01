@@ -145,17 +145,25 @@ test("Helpdesk session cookie is secure and HttpOnly in production", async () =>
   }
 });
 
-test("guest cannot reach Helpdesk even with a claimed browser Authorization header", async () => {
+test("guest can reach public Helpdesk while claimed browser Authorization headers are stripped", async () => {
   const keys = ["HELPDESK_FRONTEND_ORIGIN", "HELPDESK_BRIDGE_SECRET"] as const;
   const previous = keys.map(key => process.env[key]);
   const previousFetch = globalThis.fetch;
   process.env.HELPDESK_FRONTEND_ORIGIN = "http://localhost:3000";
   process.env.HELPDESK_BRIDGE_SECRET = "synthetic-bridge-".repeat(4);
   let calls = 0;
-  globalThis.fetch = async () => { calls++; return ok({}); };
+  let forwardedHeaders: Record<string, string> = {};
+  globalThis.fetch = async (_url, options) => {
+    calls++;
+    forwardedHeaders = (options?.headers as Record<string, string>) ?? {};
+    return ok({ conversation: { id: "11111111-1111-4111-8111-111111111111" } });
+  };
   try {
     const r = await helpdeskRoutePost(new NextRequest("http://localhost:3000/api/helpdesk/conversations", { method: "POST", headers: { origin: "http://localhost:3000", authorization: "Bearer claimed-admin", "content-type": "application/json" }, body: "{}" }), { params: Promise.resolve({ path: ["conversations"] }) });
-    assert.equal(r.status, 401); assert.equal(calls, 0);
+    assert.equal(r.status, 200);
+    assert.equal(calls, 1);
+    assert.equal(forwardedHeaders.Authorization, undefined);
+    assert.match(forwardedHeaders["X-Helpdesk-Session"] ?? "", /^[a-f0-9]{64}$/i);
   } finally {
     globalThis.fetch = previousFetch;
     keys.forEach((key,index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; });

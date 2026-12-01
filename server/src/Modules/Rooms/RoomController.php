@@ -103,7 +103,7 @@ class RoomController
             throw new \App\Exceptions\ApiException(400, 'empty_payload', 'Không có dữ liệu cập nhật');
         }
 
-        $room = $this->roomService->updateRoom($roomId, $body);
+        $room = $this->roomService->updateRoom($roomId, $body, (int) $user['user_id']);
         ApiResponse::success($room, 'Cập nhật phòng thành công');
     }
 

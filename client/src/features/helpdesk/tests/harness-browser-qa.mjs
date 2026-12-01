@@ -23,19 +23,18 @@ try {
     });
     await page.route("**/api/helpdesk/**",async route=>{
       const path=new URL(route.request().url()).pathname;
-      if(!loggedIn)return route.fulfill({status:401,json:{status:"error",errors:[{code:"authentication_required"}]}});
-      if(path.endsWith("/conversations/current"))return route.fulfill({json:{status:"success",data:{conversation:creates?{id,state:"bot_active"}:null,messages:history}}});
-      if(path.endsWith("/conversations")) {creates++;return route.fulfill({json:{status:"success",data:{conversation:{id}}}});}
+      if(path.endsWith("/conversations/current"))return route.fulfill({json:{status:"success",data:{conversation:loggedIn&&creates?{id,state:"bot_active"}:null,messages:loggedIn?history:[]}}});
+      if(path.endsWith("/conversations")) {if(loggedIn)creates++;return route.fulfill({json:{status:"success",data:{conversation:{id:loggedIn?id:randomUUID()}}}});}
       const body=route.request().postDataJSON();submitted.push({path,context:body.context});
       const room=body.context.roomId;
       const response={text:`Thông tin đã xác minh cho phòng ${room}.`,mode:"connected",state:"answered",sources:[],cards:room===6?[{kind:"room",roomId:"15",title:"Zenith Vocal Recording Booth",description:"Phòng khác để so sánh"}]:[]};
-      history.push({id:randomUUID(),role:"user",text:body.text,createdAt:new Date().toISOString()},{id:randomUUID(),role:"assistant",text:response.text,createdAt:new Date().toISOString(),response});
+      if(loggedIn)history.push({id:randomUUID(),role:"user",text:body.text,createdAt:new Date().toISOString()},{id:randomUUID(),role:"assistant",text:response.text,createdAt:new Date().toISOString(),response});
       return route.fulfill({json:{status:"success",data:{response}}});
     });
     await page.goto(base+"/rooms/6");
     const launcher=page.getByRole("button",{name:"Trò chuyện với StudioHub AI",exact:true});
     await launcher.click();const panel=page.locator("#studiohub-helpdesk");
-    await expect(panel).toContainText("Đăng nhập để trò chuyện");await expect(panel.locator("textarea")).toHaveCount(0);expect(creates).toBe(0);
+    await expect(panel).toContainText("chế độ khách");await expect(panel.locator("textarea")).toHaveCount(1);
     const restored=page.waitForResponse(r=>r.url().endsWith("/api/helpdesk/conversations/current"));
     loggedIn=true;await page.evaluate(()=>window.dispatchEvent(new Event("focus")));await restored;
     await launcher.click();await expect(panel).toBeVisible();
@@ -51,7 +50,7 @@ try {
     await expect(panel.getByRole("log")).toContainText("phòng 6");await expect(panel.getByRole("log")).toContainText("phòng 15");expect(creates).toBe(1);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
     loggedIn=false;await page.evaluate(()=>window.dispatchEvent(new Event("studiohub:session-expired")));await launcher.click();
-    await expect(panel).toContainText("Đăng nhập để trò chuyện");await expect(panel).not.toContainText("Thông tin đã xác minh");await expect(panel.locator("textarea")).toHaveCount(0);
+    await expect(panel).toContainText("chế độ khách");await expect(panel).not.toContainText("Thông tin đã xác minh");
     scenarios++;await context.close();
   }
   expect(errors).toEqual([]);console.log(JSON.stringify({scenarios,pageErrors:errors.length,loginRequired:true,sameConversationAcrossPages:true,currentRoomContext:true,resumeAfterReload:true,identityReset:true,reducedMotion:true,provider:"none",sessionAndAgent:"fixtures"}));

@@ -128,6 +128,16 @@ class HostApplicationService
                 }
             }
             $this->audit($adminId, 'host_application_' . $status, $applicationId, ['applicant_id' => (int) $application['user_id'], 'reason' => $reason]);
+            \App\Modules\Notifications\NotificationService::notifySafe(
+                $this->pdo,
+                (int) $application['user_id'],
+                'host_application_' . $status,
+                $approved ? 'Hồ sơ đối tác Studio đã được duyệt' : 'Hồ sơ đối tác Studio bị từ chối',
+                $approved
+                    ? 'Tài khoản của bạn đã được nâng cấp lên Chủ Studio.'
+                    : "Hồ sơ đối tác chưa đạt yêu cầu: {$reason}",
+                $approved ? '/host' : '/profile'
+            );
             $this->pdo->commit();
             return $this->show($applicationId);
         } catch (\Throwable $error) {

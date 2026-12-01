@@ -14,14 +14,17 @@ class RefundExceptionService
     {
         $status = trim((string) ($query['status'] ?? ''));
         if ($status !== '' && !in_array($status, ['pending','failed','success'], true)) throw new ApiException(400, 'invalid_status', 'Trạng thái hoàn tiền không hợp lệ');
-        $sql = "SELECT br.refund_id AS case_id, 'booking' AS refund_kind, br.refund_id, br.booking_id AS reference_id, b.booking_code AS reference_code, br.payment_id, br.amount, br.status, br.reason, br.created_at FROM booking_refunds br JOIN bookings b ON b.booking_id = br.booking_id UNION ALL SELECT so_refund.refund_id + " . self::SERVICE_CASE_OFFSET . " AS case_id, 'service_order' AS refund_kind, so_refund.refund_id, so_refund.order_id AS reference_id, CAST(so_refund.order_id AS CHAR) AS reference_code, so_refund.payment_id, so_refund.amount, so_refund.status, so_refund.reason, so_refund.created_at FROM service_order_refunds so_refund";
-        $wrapped = 'SELECT * FROM (' . $sql . ') refunds WHERE (? = \'\' OR status = ?)';
-        if ($status === '') $wrapped .= " AND status IN ('pending','failed')";
-        $wrapped .= ' ORDER BY created_at DESC LIMIT ? OFFSET ?';
+        $sql = "SELECT br.refund_id AS case_id, 'booking' AS refund_kind, br.refund_id, br.booking_id AS reference_id, b.booking_code AS reference_code, br.payment_id, br.amount, br.status, br.reason, br.created_at FROM booking_refunds br JOIN bookings b ON b.booking_id = br.booking_id UNION ALL SELECT so_refund.refund_id + " . self::SERVICE_CASE_OFFSET . " AS case_id, 'service_order' AS refund_kind, so_refund.refund_id, so_refund.order_id AS reference_id, CAST(so_refund.order_id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci AS reference_code, so_refund.payment_id, so_refund.amount, so_refund.status, so_refund.reason, so_refund.created_at FROM service_order_refunds so_refund";
+        $wrapped = 'SELECT * FROM (' . $sql . ') refunds WHERE ' . ($status === '' ? "status IN ('pending','failed')" : 'status = ?') . ' ORDER BY created_at DESC LIMIT ? OFFSET ?';
         $page = max(1, (int) ($query['page'] ?? 1)); $limit = min(100, max(1, (int) ($query['limit'] ?? 25)));
         $stmt = $this->pdo->prepare($wrapped);
-        $stmt->bindValue(1, $status, PDO::PARAM_STR); $stmt->bindValue(2, $status, PDO::PARAM_STR);
-        $stmt->bindValue(3, $limit, PDO::PARAM_INT); $stmt->bindValue(4, ($page - 1) * $limit, PDO::PARAM_INT); $stmt->execute();
+        $paramIndex = 1;
+        if ($status !== '') {
+            $stmt->bindValue($paramIndex++, $status, PDO::PARAM_STR);
+        }
+        $stmt->bindValue($paramIndex++, $limit, PDO::PARAM_INT);
+        $stmt->bindValue($paramIndex, ($page - 1) * $limit, PDO::PARAM_INT);
+        $stmt->execute();
         $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
         return ['items' => $items, 'page' => $page, 'limit' => $limit];
     }
@@ -53,12 +56,33 @@ class RefundExceptionService
         $idColumn = 'refund_id';
         $this->pdo->beginTransaction();
         try {
-            $stmt = $this->pdo->prepare("SELECT status FROM {$table} WHERE {$idColumn} = ? FOR UPDATE"); $stmt->execute([$id]);
-            $previous = $stmt->fetchColumn();
-            if ($previous === false) throw new ApiException(404, 'refund_not_found', 'Không tìm thấy trường hợp hoàn tiền');
+            $selectCols = $kind === 'booking' ? 'status, booking_id' : 'status, 0 AS booking_id';
+            $stmt = $this->pdo->prepare("SELECT {$selectCols} FROM {$table} WHERE {$idColumn} = ? FOR UPDATE");
+            $stmt->execute([$id]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$row) throw new ApiException(404, 'refund_not_found', 'Không tìm thấy trường hợp hoàn tiền');
+            $previous = (string) $row['status'];
+            $bookingId = (int) ($row['booking_id'] ?? 0);
             if (!in_array($previous, ['pending','failed'], true)) throw new ApiException(409, 'refund_not_actionable', 'Chỉ khoản hoàn pending/failed được xử lý thủ công');
             $next = $action === 'confirm_succeeded' ? 'success' : 'failed';
             $update = $this->pdo->prepare("UPDATE {$table} SET status = ? WHERE refund_id = ?"); $update->execute([$next, $id]);
+            if ($kind === 'booking' && $next === 'success' && $bookingId > 0) {
+                $unresolvedStmt = $this->pdo->prepare("SELECT COUNT(*) FROM booking_refunds WHERE booking_id = ? AND status IN ('pending', 'failed')");
+                $unresolvedStmt->execute([$bookingId]);
+                if ((int) $unresolvedStmt->fetchColumn() === 0) {
+                    $paidStmt = $this->pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE booking_id = ? AND status = 'success'");
+                    $paidStmt->execute([$bookingId]);
+                    $paidTotal = (float) $paidStmt->fetchColumn();
+                    $refundedStmt = $this->pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM booking_refunds WHERE booking_id = ? AND status = 'success'");
+                    $refundedStmt->execute([$bookingId]);
+                    $refundedTotal = (float) $refundedStmt->fetchColumn();
+                    if ($paidTotal > 0 && $refundedTotal > 0) {
+                        $nextPaymentStatus = $refundedTotal >= $paidTotal ? 'refunded' : 'partially_refunded';
+                        $this->pdo->prepare('UPDATE bookings SET payment_status = ?, updated_at = NOW() WHERE booking_id = ?')
+                            ->execute([$nextPaymentStatus, $bookingId]);
+                    }
+                }
+            }
             $log = $this->pdo->prepare('INSERT INTO refund_exception_actions (refund_kind, refund_id, action, previous_status, new_status, evidence_reference, reason, admin_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
             $log->execute([$kind, $id, $action, $previous, $next, $evidence !== '' ? $evidence : null, $reason !== '' ? $reason : null, $adminId]);
             $audit = $this->pdo->prepare("INSERT INTO audit_logs (user_id, action, entity_type, entity_id, metadata) VALUES (?, 'refund_exception_resolved', ?, ?, ?)");

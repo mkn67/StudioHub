@@ -7,6 +7,7 @@ namespace App\Modules\Booking;
 use App\Core\Db;
 use App\Exceptions\ApiException;
 use App\Modules\Booking\BookingRepository;
+use App\Modules\Notifications\NotificationService;
 use DateTimeImmutable;
 use PDO;
 use PDOException;
@@ -222,6 +223,21 @@ class BookingService
                     $this->pdo
                 );
 
+                try {
+                    $hostStmt = $this->pdo->prepare('SELECT host_id FROM studios WHERE studio_id = ?');
+                    $hostStmt->execute([(int) $eval['room']['studio_id']]);
+                    $hostId = (int) $hostStmt->fetchColumn();
+                    NotificationService::notifySafe(
+                        $this->pdo,
+                        $hostId,
+                        'booking_created',
+                        'Có đơn đặt phòng mới',
+                        "Đơn {$finalBookingCode} tại {$eval['room']['name']} vừa được tạo.",
+                        "/host/bookings/{$bookingId}"
+                    );
+                } catch (\Throwable) {
+                }
+
                 // Commit transaction
                 $this->pdo->commit();
 
@@ -421,7 +437,7 @@ class BookingService
      * @return array
      * @throws ApiException
      */
-    public function updateStatus(int $bookingId, string $newStatus, array $authUser): array
+    public function updateStatus(int $bookingId, string $newStatus, array $authUser, int $overtimeMinutes = 0): array
     {
         $allowedHostStatuses = ['confirmed', 'rejected', 'checked_in', 'completed', 'cancelled'];
         if (!in_array($newStatus, $allowedHostStatuses, true)) {
@@ -430,6 +446,9 @@ class BookingService
                 'invalid_status',
                 "Trạng thái '{$newStatus}' không hợp lệ cho thao tác của host"
             );
+        }
+        if ($overtimeMinutes < 0 || $overtimeMinutes > 480) {
+            throw new ApiException(400, 'invalid_overtime_minutes', 'Số phút quá giờ phải nằm trong khoảng 0 đến 480 phút');
         }
 
         $this->pdo->exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
@@ -502,6 +521,24 @@ class BookingService
 
             // Update status in DB
             $this->bookingRepo->updateBookingStatus($bookingId, $newStatus, $completedAt, null, $this->pdo);
+
+            $overtimeAmount = 0;
+            if ($newStatus === 'completed' && $overtimeMinutes > 0) {
+                $policy = is_string($booking['policy_snapshot'] ?? null)
+                    ? (json_decode((string) $booking['policy_snapshot'], true) ?: [])
+                    : (is_array($booking['policy_snapshot'] ?? null) ? $booking['policy_snapshot'] : []);
+                $overtimePer30m = (int) ($policy['overtime_per_30m'] ?? 0);
+                if ($overtimePer30m === 0 && isset($booking['studio_id'])) {
+                    $otStmt = $this->pdo->prepare('SELECT overtime_per_30m FROM studio_policies WHERE studio_id = ?');
+                    $otStmt->execute([(int) $booking['studio_id']]);
+                    $overtimePer30m = max(0, (int) $otStmt->fetchColumn());
+                }
+                $blocks = (int) ceil($overtimeMinutes / 30);
+                $overtimeAmount = $blocks * $overtimePer30m;
+                $otUpdate = $this->pdo->prepare('UPDATE bookings SET overtime_minutes = ?, overtime_amount = ?, total_amount = total_amount + ?, updated_at = NOW() WHERE booking_id = ?');
+                $otUpdate->execute([$overtimeMinutes, $overtimeAmount, $overtimeAmount, $bookingId]);
+            }
+
             $refundTotal = 0;
             if (in_array($newStatus, ['rejected', 'cancelled'], true)) {
                 $releaseReservations = $this->pdo->prepare("UPDATE inventory_reservations SET status = 'released' WHERE booking_id = ? AND status = 'reserved'");
@@ -529,6 +566,10 @@ class BookingService
                 ];
                 if ($completedAt !== null) {
                     $auditMeta['completed_at'] = $completedAt;
+                    if ($overtimeMinutes > 0) {
+                        $auditMeta['overtime_minutes'] = $overtimeMinutes;
+                        $auditMeta['overtime_amount'] = $overtimeAmount;
+                    }
                 }
             }
 
@@ -539,6 +580,22 @@ class BookingService
                 $bookingId,
                 $auditMeta,
                 $this->pdo
+            );
+
+            $statusMessages = [
+                'confirmed'  => 'Đơn đặt phòng đã được xác nhận',
+                'rejected'   => 'Đơn đặt phòng đã bị từ chối',
+                'checked_in' => 'Studio đã xác nhận check-in',
+                'completed'  => 'Đơn đặt phòng đã hoàn thành',
+                'cancelled'  => 'Studio đã hủy đơn đặt phòng',
+            ];
+            NotificationService::notifySafe(
+                $this->pdo,
+                (int) $booking['customer_id'],
+                'booking_' . $newStatus,
+                $statusMessages[$newStatus],
+                "Đơn {$booking['booking_code']} tại {$booking['room_name']} chuyển sang trạng thái {$newStatus}.",
+                "/my-bookings/{$bookingId}"
             );
 
             $this->pdo->commit();
@@ -634,8 +691,135 @@ class BookingService
                 $this->pdo
             );
 
+            NotificationService::notifySafe(
+                $this->pdo,
+                (int) $booking['host_id'],
+                'booking_cancelled',
+                'Khách hàng đã hủy đơn',
+                "Đơn {$booking['booking_code']} tại {$booking['room_name']} đã bị khách hủy.",
+                "/host/bookings/{$bookingId}"
+            );
+
             $this->pdo->commit();
 
+            return $this->getBookingDetail($bookingId, $authUser);
+        } catch (Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Reschedule a pending or confirmed booking once before change_hours deadline.
+     */
+    public function reschedule(int $bookingId, array $input, array $authUser): array
+    {
+        $newStartStr = trim((string) ($input['start_time'] ?? ''));
+        if ($newStartStr === '') {
+            throw new ApiException(400, 'validation_error', 'Vui lòng cung cấp thời gian bắt đầu mới (start_time)');
+        }
+        $newStartDt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $newStartStr);
+        if (!$newStartDt || $newStartDt->format('Y-m-d H:i:s') !== $newStartStr) {
+            throw new ApiException(400, 'invalid_time_format', 'Thời gian bắt đầu mới phải đúng định dạng YYYY-MM-DD HH:mm:ss');
+        }
+
+        $this->pdo->exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+        $this->pdo->beginTransaction();
+
+        try {
+            $booking = $this->bookingRepo->findBookingByIdForUpdate($bookingId, $this->pdo);
+            if (!$booking) {
+                throw new ApiException(404, 'booking_not_found', 'Đơn đặt phòng không tồn tại');
+            }
+            if ((int) $booking['customer_id'] !== (int) $authUser['user_id']) {
+                throw new ApiException(403, 'forbidden', 'Bạn không có quyền đổi lịch đơn của người khác');
+            }
+            if ($booking['status'] === 'pending') {
+                $didExpire = $this->expireIfDue($bookingId, $this->pdo);
+                if ($didExpire) {
+                    $this->pdo->commit();
+                    throw new ApiException(400, 'booking_expired', 'Đơn đặt phòng đã hết hạn');
+                }
+                $booking = $this->bookingRepo->findBookingByIdForUpdate($bookingId, $this->pdo);
+            }
+            if (!in_array($booking['status'], ['pending', 'confirmed'], true)) {
+                throw new ApiException(409, 'reschedule_not_allowed', 'Chỉ đơn đang xử lý hoặc đã xác nhận mới được đổi lịch');
+            }
+            if ((int) ($booking['reschedule_count'] ?? 0) >= 1) {
+                throw new ApiException(409, 'reschedule_limit_reached', 'Mỗi đơn đặt phòng chỉ được đổi lịch tối đa 1 lần');
+            }
+
+            $policy = is_string($booking['policy_snapshot'] ?? null)
+                ? (json_decode((string) $booking['policy_snapshot'], true) ?: [])
+                : (is_array($booking['policy_snapshot'] ?? null) ? $booking['policy_snapshot'] : []);
+            $changeHours = isset($policy['change_hours']) ? (int) $policy['change_hours'] : 24;
+            $hoursUntilStart = (strtotime((string) $booking['start_time']) - time()) / 3600;
+            if ($hoursUntilStart < $changeHours) {
+                throw new ApiException(409, 'reschedule_deadline_passed', "Chỉ được đổi lịch trước giờ thuê ít nhất {$changeHours} giờ");
+            }
+
+            $durationSeconds = strtotime((string) $booking['end_time']) - strtotime((string) $booking['start_time']);
+            if ($durationSeconds <= 0) {
+                throw new ApiException(400, 'invalid_booking_duration', 'Thời lượng đơn hiện tại không hợp lệ');
+            }
+            $newEndDt = $newStartDt->modify('+' . $durationSeconds . ' seconds');
+            $newEndStr = $newEndDt->format('Y-m-d H:i:s');
+            if (!empty($input['end_time']) && trim((string) $input['end_time']) !== $newEndStr) {
+                throw new ApiException(400, 'duration_mismatch', 'Đổi lịch phải giữ nguyên thời lượng thuê ban đầu');
+            }
+
+            $details = $this->bookingRepo->getBookingDetails($bookingId, $this->pdo);
+            $equipments = array_map(static fn(array $d): array => [
+                'equipment_id' => (int) $d['equipment_id'],
+                'quantity'     => (int) $d['quantity'],
+            ], $details);
+
+            $eval = $this->availabilityService->evaluate([
+                'room_id'            => (int) $booking['room_id'],
+                'rate_id'            => (int) $booking['rate_id'],
+                'start_time'         => $newStartStr,
+                'end_time'           => $newEndStr,
+                'party_size'         => (int) ($booking['party_size'] ?? 1),
+                'equipments'         => $equipments,
+                'exclude_booking_id' => $bookingId,
+            ], true, $this->pdo);
+
+            $upd = $this->pdo->prepare('
+                UPDATE bookings
+                SET start_time = ?, end_time = ?, busy_start = ?, busy_end = ?, reschedule_count = reschedule_count + 1, updated_at = NOW()
+                WHERE booking_id = ?
+            ');
+            $upd->execute([$eval['start_time'], $eval['end_time'], $eval['busy_start'], $eval['busy_end'], $bookingId]);
+
+            $resUpd = $this->pdo->prepare("UPDATE inventory_reservations SET reserved_from = ?, reserved_until = ? WHERE booking_id = ? AND status = 'reserved'");
+            $resUpd->execute([$eval['busy_start'], $eval['busy_end'], $bookingId]);
+
+            $this->bookingRepo->insertAuditLog(
+                (int) $authUser['user_id'],
+                'booking_rescheduled',
+                'bookings',
+                $bookingId,
+                [
+                    'old_start_time' => $booking['start_time'],
+                    'old_end_time'   => $booking['end_time'],
+                    'new_start_time' => $eval['start_time'],
+                    'new_end_time'   => $eval['end_time'],
+                ],
+                $this->pdo
+            );
+
+            NotificationService::notifySafe(
+                $this->pdo,
+                (int) $booking['host_id'],
+                'booking_rescheduled',
+                'Khách hàng vừa đổi lịch thuê',
+                "Đơn {$booking['booking_code']} đổi sang {$eval['start_time']} – {$eval['end_time']}.",
+                "/host/bookings/{$bookingId}"
+            );
+
+            $this->pdo->commit();
             return $this->getBookingDetail($bookingId, $authUser);
         } catch (Throwable $e) {
             if ($this->pdo->inTransaction()) {
@@ -709,9 +893,17 @@ class BookingService
 
         $equipments = $this->bookingRepo->getBookingDetails($bookingId, $this->pdo);
         $payments = $this->bookingRepo->getAllPayments($bookingId, $this->pdo);
+        $policySnapshot = is_string($booking['policy_snapshot'] ?? null)
+            ? (json_decode((string) $booking['policy_snapshot'], true) ?: [])
+            : (is_array($booking['policy_snapshot'] ?? null) ? $booking['policy_snapshot'] : []);
         unset($booking['policy_snapshot']);
 
         return array_merge($booking, [
+            'reschedule_count' => (int) ($booking['reschedule_count'] ?? 0),
+            'overtime_minutes' => (int) ($booking['overtime_minutes'] ?? 0),
+            'overtime_amount'  => (float) ($booking['overtime_amount'] ?? 0),
+            'change_hours'     => isset($policySnapshot['change_hours']) ? (int) $policySnapshot['change_hours'] : 24,
+            'overtime_per_30m' => isset($policySnapshot['overtime_per_30m']) ? (int) $policySnapshot['overtime_per_30m'] : 0,
             'equipments' => $equipments,
             'payments'   => $payments,
         ]);
@@ -723,10 +915,13 @@ class BookingService
         $refundTotal = 0;
         $paidTotal = array_sum(array_map(static fn(array $payment): int => (int) $payment['amount'], $payments));
         $refundPercent = 100;
-        if ($reason === 'customer_cancelled' && $paidTotal > 0) {
-            $bookingStmt = $pdo->prepare('SELECT start_time, policy_snapshot FROM bookings WHERE booking_id = ?');
+        $booking = [];
+        if ($paidTotal > 0) {
+            $bookingStmt = $pdo->prepare('SELECT start_time, policy_snapshot, note FROM bookings WHERE booking_id = ?');
             $bookingStmt->execute([$bookingId]);
             $booking = $bookingStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        }
+        if ($reason === 'customer_cancelled' && $paidTotal > 0) {
             $snapshot = is_string($booking['policy_snapshot'] ?? null) ? (json_decode((string) $booking['policy_snapshot'], true) ?: []) : [];
             $tiers = $snapshot['refund_tiers'] ?? [];
             if (is_array($tiers) && $tiers !== []) {
@@ -752,6 +947,11 @@ class BookingService
                 $existingTotal += (int) $existing;
             }
         }
+        $environment = strtolower((string) ($_ENV['APP_ENV'] ?? getenv('APP_ENV') ?: 'production'));
+        $isSandboxReviewEnv = in_array($environment, ['dev', 'test', 'local'], true);
+        $reviewThreshold = (int) ($_ENV['SANDBOX_REFUND_REVIEW_THRESHOLD'] ?? getenv('SANDBOX_REFUND_REVIEW_THRESHOLD') ?: 0);
+        $forcePendingNote = str_contains((string) ($booking['note'] ?? ''), '[SIMULATE_REFUND_PENDING]');
+        $hasPendingRefund = false;
         $remainingBudget = max(0, $targetRefund - $existingTotal);
         foreach ($payments as $payment) {
             $amount = (int) $payment['amount'];
@@ -763,15 +963,24 @@ class BookingService
             }
             $refundAmount = min($amount, $remainingBudget);
             if ($refundAmount <= 0) continue;
+            $refundStatus = ($isSandboxReviewEnv && ($forcePendingNote || ($reviewThreshold > 0 && $refundAmount >= $reviewThreshold)))
+                ? 'pending'
+                : 'success';
+            if ($refundStatus === 'pending') {
+                $hasPendingRefund = true;
+            }
             $key = "booking-refund-{$bookingId}-{$paymentId}";
             $transactionCode = 'BRF-' . bin2hex(random_bytes(12));
-            $insert = $pdo->prepare("INSERT INTO booking_refunds (payment_id, booking_id, amount, status, reason, transaction_code, idempotency_key) VALUES (?, ?, ?, 'success', ?, ?, ?)");
-            $insert->execute([$paymentId, $bookingId, $refundAmount, $reason, $transactionCode, $key]);
+            $insert = $pdo->prepare('INSERT INTO booking_refunds (payment_id, booking_id, amount, status, reason, transaction_code, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?)');
+            $insert->execute([$paymentId, $bookingId, $refundAmount, $refundStatus, $reason, $transactionCode, $key]);
             $refundTotal += $refundAmount;
             $remainingBudget -= $refundAmount;
         }
         if ($refundTotal > 0 && $paidTotal > 0) {
-            $this->bookingRepo->updatePaymentStatus($bookingId, $refundTotal >= $paidTotal ? 'refunded' : 'partially_refunded', $pdo);
+            $paymentStatus = $hasPendingRefund
+                ? 'refund_pending'
+                : ($refundTotal >= $paidTotal ? 'refunded' : 'partially_refunded');
+            $this->bookingRepo->updatePaymentStatus($bookingId, $paymentStatus, $pdo);
         }
         return $refundTotal;
     }

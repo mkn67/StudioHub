@@ -35,18 +35,18 @@ function HelpdeskWidgetContent({ path, transport, authenticated, ready, visible 
   const roomId = helpdeskRoomId(path);
   const [viewedRoom, setViewedRoom] = useState<{ id: number; name: string } | null>(null);
   const context: HelpdeskContext = { surface: "public", scope: "catalog", ...(roomId ? { roomId } : {}) };
-  const chat = useHelpdeskChat(transport, context, authenticated);
+  const chat = useHelpdeskChat(transport, context, ready);
   useEffect(() => () => transport.reset?.(), [transport]);
   useEffect(() => {
-    if (!roomId || !authenticated) return;
+    if (!roomId || !ready) return;
     let cancelled = false;
     void apiRequest<{ name: string }>(`/api/rooms/${roomId}`).then(room => {
       if (!cancelled && typeof room.name === "string") setViewedRoom({ id: roomId, name: room.name });
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [roomId, authenticated]);
+  }, [roomId, ready]);
   function send(text: string) {
-    if (!authenticated) return false;
+    if (!ready) return false;
     const accepted = chat.send(text);
     if (accepted) setDraft("");
     return accepted;
@@ -149,25 +149,28 @@ function HelpdeskWidgetContent({ path, transport, authenticated, ready, visible 
         <header className={styles.header}>
           <span className={styles.brandIcon}><MessageCircle size={17} aria-hidden="true" /></span>
           <div className={styles.heading}><h2 id="helpdesk-title">StudioHub AI</h2><p>Trợ lý tìm và tìm hiểu phòng</p></div>
-          <button type="button" disabled={!authenticated || chat.pending || chat.restoring || chat.handoff} onClick={chat.clear} aria-label="Xóa cuộc trò chuyện" title="Xóa cuộc trò chuyện" className={`${styles.iconButton} ${styles.secondaryAction}`}><Trash2 size={15} aria-hidden="true" /></button>
+          <button type="button" disabled={!ready || chat.pending || chat.restoring || chat.handoff} onClick={chat.clear} aria-label="Xóa cuộc trò chuyện" title="Xóa cuộc trò chuyện" className={`${styles.iconButton} ${styles.secondaryAction}`}><Trash2 size={15} aria-hidden="true" /></button>
           <button type="button" aria-label="Đóng trò chuyện" title="Đóng trò chuyện" className={styles.iconButton} onClick={() => setOpen(false)}><X size={18} aria-hidden="true" /></button>
         </header>
         <div id="helpdesk-mode" className={styles.mode}>
-          <span>{!authenticated ? "Cần đăng nhập" : roomId ? viewedRoom?.id === roomId ? viewedRoom.name : "Phòng đang mở" : chat.status === "connecting" ? "Đang kết nối" : chat.status === "unavailable" ? "Chưa sẵn sàng" : "Khám phá Studio"}</span>
+          <span>{!ready ? "Đang khởi tạo…" : roomId ? viewedRoom?.id === roomId ? viewedRoom.name : "Phòng đang mở" : chat.status === "connecting" ? "Đang kết nối" : chat.status === "unavailable" ? "Chưa sẵn sàng" : !authenticated ? "Khách · Khám phá Studio" : "Khám phá Studio"}</span>
           <small>{chat.restoring ? "Đang khôi phục hội thoại…" : transport.mode === "connected" ? "AI xử lý và hỗ trợ người dùng." : roomId ? "Hỏi về phòng đang xem" : "Tìm phòng theo nhu cầu của bạn"}</small>
         </div>
         <div ref={list} className={styles.transcript} role="log" aria-label="Nội dung trò chuyện" aria-live="off" tabIndex={0} onScroll={event => {
           const node = event.currentTarget;
           followLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
         }}>
-          {!authenticated ? <div className={styles.message}><p>{ready ? "Đăng nhập để trò chuyện với StudioHub AI." : "Đang kiểm tra phiên đăng nhập…"}</p>{ready && <Link href="/login" className={styles.actionLink}>Đăng nhập</Link>}</div> : chat.messages.map(message => <ChatMessage key={message.id} message={message} confirmTicket={chat.confirmTicket} pending={chat.pending} />)}
+          {!ready ? <div className={styles.message}><p>Đang kiểm tra phiên làm việc…</p></div> : <>
+            {!authenticated && chat.messages.length === 0 && <div className={styles.message}><p>Bạn đang trò chuyện ở chế độ khách (hỏi phòng trống, giá thuê &amp; chính sách). Đăng nhập để tra cứu đơn đặt hoặc tạo phiếu hỗ trợ.</p><Link href="/login" className={styles.actionLink}>Đăng nhập</Link></div>}
+            {chat.messages.map(message => <ChatMessage key={message.id} message={message} confirmTicket={chat.confirmTicket} pending={chat.pending} />)}
+          </>}
           {chat.pending && <TypingIndicatorBubble />}
         </div>
         <div className={styles.suggestions} aria-label="Câu hỏi gợi ý">
-          {authenticated && suggestions.map(({ question, label }) => <button type="button" key={question} aria-label={question} title={question} disabled={chat.pending || chat.restoring || chat.handoff} onClick={() => send(question)}>{label}</button>)}
+          {ready && suggestions.map(({ question, label }) => <button type="button" key={question} aria-label={question} title={question} disabled={chat.pending || chat.restoring || chat.handoff} onClick={() => send(question)}>{label}</button>)}
         </div>
         {chat.error && <p className={styles.error} role="alert">{chat.error}{chat.failedMessage && <button type="button" className={styles.retry} disabled={chat.pending} onClick={chat.retry}>Thử lại tin nhắn</button>}</p>}
-        {authenticated && <ChatComposer pending={chat.pending || chat.restoring} handoff={chat.handoff} connected={transport.mode === "connected"} send={send} draft={draft} setDraft={setDraft} />}
+        {ready && <ChatComposer pending={chat.pending || chat.restoring} handoff={chat.handoff} connected={transport.mode === "connected"} send={send} draft={draft} setDraft={setDraft} />}
       </div>
     </dialog>
     <span className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">{chat.pending ? "StudioHub AI đang nhập phản hồi" : last?.role === "assistant" && last.id !== "welcome" ? last.text : ""}</span>

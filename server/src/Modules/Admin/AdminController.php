@@ -152,6 +152,21 @@ class AdminController
             $update->execute([$status, $reason !== '' ? $reason : null, (int) $request->user()['user_id'], $roomId]);
             $audit = $this->pdo->prepare('INSERT INTO audit_logs(user_id,action,entity_type,entity_id,metadata) VALUES(?,?,?,?,?)');
             $audit->execute([(int) $request->user()['user_id'], 'room_review_' . $decision, 'rooms', $roomId, json_encode(['review_status' => $status, 'reason' => $reason], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
+            $roomHostStmt = $this->pdo->prepare('SELECT r.name, s.host_id FROM rooms r JOIN studios s ON r.studio_id = s.studio_id WHERE r.room_id = ?');
+            $roomHostStmt->execute([$roomId]);
+            $roomMeta = $roomHostStmt->fetch(PDO::FETCH_ASSOC);
+            if ($roomMeta) {
+                \App\Modules\Notifications\NotificationService::notifySafe(
+                    $this->pdo,
+                    (int) $roomMeta['host_id'],
+                    'room_review_' . $decision,
+                    $decision === 'approve' ? 'Phòng đã được phê duyệt' : 'Phòng bị từ chối duyệt',
+                    $decision === 'approve'
+                        ? "Phòng {$roomMeta['name']} đã được phê duyệt hiển thị công khai."
+                        : "Phòng {$roomMeta['name']} cần chỉnh sửa: {$reason}",
+                    '/host/rooms'
+                );
+            }
             $this->pdo->commit();
             ApiResponse::ok(['room_id' => $roomId, 'review_status' => $status, 'review_reason' => $reason !== '' ? $reason : null], $decision === 'approve' ? 'Đã duyệt phòng' : 'Đã từ chối phòng');
         } catch (\Throwable $error) {

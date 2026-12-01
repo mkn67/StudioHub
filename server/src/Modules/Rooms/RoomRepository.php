@@ -422,6 +422,22 @@ class RoomRepository
         // Active Rates
         $rates = $this->getActiveRatesByRoomId($roomId);
 
+        // Studio Policies (public rental terms)
+        $policyStmt = $this->pdo->prepare('SELECT payment_minutes, deposit_percent, cancel_hours, change_hours, overtime_per_30m, open_hour, close_hour, buffer_minutes, minimum_advance_minutes FROM studio_policies WHERE studio_id = ?');
+        $policyStmt->execute([(int) $room['studio_id']]);
+        $policyRow = $policyStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        $policy = [
+            'payment_minutes'         => (int) ($policyRow['payment_minutes'] ?? 15),
+            'deposit_percent'         => (float) ($policyRow['deposit_percent'] ?? 30),
+            'cancel_hours'            => (int) ($policyRow['cancel_hours'] ?? 24),
+            'change_hours'            => (int) ($policyRow['change_hours'] ?? 24),
+            'overtime_per_30m'        => (int) ($policyRow['overtime_per_30m'] ?? 0),
+            'open_hour'               => (int) ($policyRow['open_hour'] ?? 8),
+            'close_hour'              => (int) ($policyRow['close_hour'] ?? 22),
+            'buffer_minutes'          => (int) ($policyRow['buffer_minutes'] ?? 30),
+            'minimum_advance_minutes' => (int) ($policyRow['minimum_advance_minutes'] ?? 120),
+        ];
+
         $demo = DemoCatalog::room($room['name'], $room['host_email']);
         $profile = $demo ? DemoCatalog::studio($room['host_email']) : null;
         $useDemo = $demo && $images && !array_filter($images, static fn(array $img): bool => !str_starts_with($img['image_url'], '/images/demo-rooms/'));
@@ -468,6 +484,7 @@ class RoomRepository
             'amenities'        => $amenities,
             'images'           => $images,
             'rates'            => $rates,
+            'policy'           => $policy,
             'media_notice' => $useDemo ? 'Không gian mẫu · ảnh minh họa loại phòng, không phải ảnh xác minh tại địa chỉ này.' : null,
             'video_reference' => $useDemo ? ($demo['video_reference'] ?? null) : null,
         ];
@@ -593,7 +610,8 @@ class RoomRepository
             FROM bookings
             WHERE room_id = :room_id
               AND (
-                status IN ('awaiting_payment', 'pending', 'confirmed', 'checked_in')
+                status IN ('confirmed', 'checked_in')
+                OR (status = 'pending' AND expires_at > NOW())
               )
               AND busy_end > :from_dt
               AND busy_start < :to_dt
@@ -688,28 +706,8 @@ class RoomRepository
             $type->execute([(int) $data['room_type_id'], (int) $data['studio_id']]);
             if (!$type->fetchColumn()) throw new \App\Exceptions\ApiException(400, 'invalid_room_type', 'Loại phòng riêng không thuộc Studio này hoặc đã ngừng sử dụng');
         }
-        // 1. Validate space types existence
-        if (empty($spaceTypeIds)) {
-            throw new \App\Exceptions\ApiException(400, 'invalid_space_types', 'Phòng phải có ít nhất một loại hình không gian');
-        }
-        $inSt = implode(',', array_fill(0, count($spaceTypeIds), '?'));
-        $stmtSt = $this->pdo->prepare("SELECT space_type_id FROM space_types WHERE space_type_id IN ($inSt)");
-        $stmtSt->execute($spaceTypeIds);
-        $foundSt = $stmtSt->fetchAll(PDO::FETCH_COLUMN);
-        if (count($foundSt) !== count(array_unique($spaceTypeIds))) {
-            throw new \App\Exceptions\ApiException(400, 'invalid_space_type', 'Một hoặc nhiều loại hình không gian không tồn tại');
-        }
-
-        // 2. Validate amenities existence
-        if (!empty($amenityIds)) {
-            $inAm = implode(',', array_fill(0, count($amenityIds), '?'));
-            $stmtAm = $this->pdo->prepare("SELECT amenity_id FROM amenities WHERE amenity_id IN ($inAm)");
-            $stmtAm->execute($amenityIds);
-            $foundAm = $stmtAm->fetchAll(PDO::FETCH_COLUMN);
-            if (count($foundAm) !== count(array_unique($amenityIds))) {
-                throw new \App\Exceptions\ApiException(400, 'invalid_amenity', 'Một hoặc nhiều tiện ích không tồn tại');
-            }
-        }
+        $spaceTypeIds = $this->validateSpaceTypeIds($spaceTypeIds);
+        $amenityIds = $this->validateAmenityIds($amenityIds);
 
         $this->pdo->beginTransaction();
         try {
@@ -767,6 +765,64 @@ class RoomRepository
     }
 
     /**
+     * Validate and deduplicate space_type_ids while preserving primary ordering.
+     *
+     * @param array<int, mixed> $spaceTypeIds
+     * @return int[]
+     */
+    private function validateSpaceTypeIds(array $spaceTypeIds): array
+    {
+        if (empty($spaceTypeIds)) {
+            throw new \App\Exceptions\ApiException(400, 'invalid_space_types', 'Phòng phải có ít nhất một loại hình không gian');
+        }
+        $normalized = [];
+        foreach ($spaceTypeIds as $rawId) {
+            $id = filter_var($rawId, FILTER_VALIDATE_INT);
+            if ($id === false || $id <= 0) {
+                throw new \App\Exceptions\ApiException(400, 'invalid_space_type', 'Mã loại hình không gian không hợp lệ');
+            }
+            $normalized[] = (int) $id;
+        }
+        $unique = array_values(array_unique($normalized));
+        $inSt = implode(',', array_fill(0, count($unique), '?'));
+        $stmtSt = $this->pdo->prepare("SELECT space_type_id FROM space_types WHERE space_type_id IN ($inSt)");
+        $stmtSt->execute($unique);
+        if (count($stmtSt->fetchAll(PDO::FETCH_COLUMN)) !== count($unique)) {
+            throw new \App\Exceptions\ApiException(400, 'invalid_space_type', 'Một hoặc nhiều loại hình không gian không tồn tại');
+        }
+        return $unique;
+    }
+
+    /**
+     * Validate and deduplicate amenity_ids against catalog.
+     *
+     * @param array<int, mixed> $amenityIds
+     * @return int[]
+     */
+    private function validateAmenityIds(array $amenityIds): array
+    {
+        if (empty($amenityIds)) {
+            return [];
+        }
+        $normalized = [];
+        foreach ($amenityIds as $rawId) {
+            $id = filter_var($rawId, FILTER_VALIDATE_INT);
+            if ($id === false || $id <= 0) {
+                throw new \App\Exceptions\ApiException(400, 'invalid_amenity', 'Mã tiện ích không hợp lệ');
+            }
+            $normalized[] = (int) $id;
+        }
+        $unique = array_values(array_unique($normalized));
+        $inAm = implode(',', array_fill(0, count($unique), '?'));
+        $stmtAm = $this->pdo->prepare("SELECT amenity_id FROM amenities WHERE amenity_id IN ($inAm)");
+        $stmtAm->execute($unique);
+        if (count($stmtAm->fetchAll(PDO::FETCH_COLUMN)) !== count($unique)) {
+            throw new \App\Exceptions\ApiException(400, 'invalid_amenity', 'Một hoặc nhiều tiện ích không tồn tại');
+        }
+        return $unique;
+    }
+
+    /**
      * Update room details
      *
      * @param int $roomId
@@ -775,8 +831,15 @@ class RoomRepository
      * @param int[]|null $amenityIds
      * @return bool
      */
-    public function updateRoom(int $roomId, array $data, ?array $spaceTypeIds = null, ?array $amenityIds = null): bool
+    public function updateRoom(int $roomId, array $data, ?array $spaceTypeIds = null, ?array $amenityIds = null, ?int $actorId = null): bool
     {
+        if ($spaceTypeIds !== null) {
+            $spaceTypeIds = $this->validateSpaceTypeIds($spaceTypeIds);
+        }
+        if ($amenityIds !== null) {
+            $amenityIds = $this->validateAmenityIds($amenityIds);
+        }
+
         $allowed = ['name', 'description', 'area', 'ceiling_height', 'capacity', 'soundproof_level', 'power_specs', 'rules', 'status', 'room_type_id'];
         $fields = [];
         $params = [];
@@ -790,18 +853,41 @@ class RoomRepository
 
         $this->pdo->beginTransaction();
         try {
+            $roomStmt = $this->pdo->prepare('SELECT studio_id, review_status, name, rules, room_type_id FROM rooms WHERE room_id = ? FOR UPDATE');
+            $roomStmt->execute([$roomId]);
+            $existing = $roomStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$existing) {
+                throw new \App\Exceptions\ApiException(404, 'room_not_found', 'Không tìm thấy phòng');
+            }
+
             if (array_key_exists('room_type_id', $data) && $data['room_type_id'] !== null && $data['room_type_id'] !== '') {
-                $room = $this->pdo->prepare('SELECT studio_id FROM rooms WHERE room_id = ? FOR UPDATE');
-                $room->execute([$roomId]);
-                $studioId = $room->fetchColumn();
                 $type = $this->pdo->prepare("SELECT 1 FROM host_room_types WHERE room_type_id = ? AND studio_id = ? AND status = 'active'");
-                $type->execute([(int) $data['room_type_id'], (int) $studioId]);
+                $type->execute([(int) $data['room_type_id'], (int) $existing['studio_id']]);
                 if (!$type->fetchColumn()) throw new \App\Exceptions\ApiException(400, 'invalid_room_type', 'Loại phòng riêng không thuộc Studio này hoặc đã ngừng sử dụng');
             }
+
+            $currentReviewStatus = (string) ($existing['review_status'] ?? 'draft');
+            $hasContentChanges = count(array_intersect(array_keys($data), ['room_type_id', 'name', 'description', 'area', 'ceiling_height', 'capacity', 'soundproof_level', 'power_specs', 'rules'])) > 0
+                || $spaceTypeIds !== null
+                || $amenityIds !== null;
+
+            $needsReview = false;
+            if ($currentReviewStatus !== 'approved') {
+                $needsReview = $hasContentChanges;
+            } else {
+                $nameChanged = array_key_exists('name', $data) && trim((string) $data['name']) !== trim((string) ($existing['name'] ?? ''));
+                $rulesChanged = array_key_exists('rules', $data) && trim((string) ($data['rules'] ?? '')) !== trim((string) ($existing['rules'] ?? ''));
+                $typeChanged = false;
+                if (array_key_exists('room_type_id', $data)) {
+                    $nextType = ($data['room_type_id'] === null || $data['room_type_id'] === '') ? null : (int) $data['room_type_id'];
+                    $prevType = $existing['room_type_id'] === null ? null : (int) $existing['room_type_id'];
+                    $typeChanged = $nextType !== $prevType;
+                }
+                $needsReview = $nameChanged || $rulesChanged || $typeChanged;
+            }
+
             if (!empty($fields)) {
                 $params[] = $roomId;
-                $reviewable = ['room_type_id', 'name', 'description', 'area', 'ceiling_height', 'capacity', 'soundproof_level', 'power_specs', 'rules'];
-                $needsReview = count(array_intersect(array_keys($data), $reviewable)) > 0 || $spaceTypeIds !== null || $amenityIds !== null;
                 if ($needsReview) $fields[] = "review_status = 'pending_review'";
                 $sql = 'UPDATE rooms SET ' . implode(', ', $fields) . ($needsReview ? ', review_reason = NULL, reviewed_at = NULL, reviewed_by = NULL' : '') . ', updated_at = NOW() WHERE room_id = ?';
                 $stmt = $this->pdo->prepare($sql);
@@ -844,7 +930,32 @@ class RoomRepository
             }
 
             if (($spaceTypeIds !== null || $amenityIds !== null) && empty($fields)) {
-                $this->pdo->prepare("UPDATE rooms SET review_status='pending_review', review_reason=NULL, reviewed_at=NULL, reviewed_by=NULL, updated_at=NOW() WHERE room_id=?")->execute([$roomId]);
+                if ($needsReview) {
+                    $this->pdo->prepare("UPDATE rooms SET review_status='pending_review', review_reason=NULL, reviewed_at=NULL, reviewed_by=NULL, updated_at=NOW() WHERE room_id=?")->execute([$roomId]);
+                } else {
+                    $this->pdo->prepare('UPDATE rooms SET updated_at = NOW() WHERE room_id = ?')->execute([$roomId]);
+                }
+            }
+
+            if ($currentReviewStatus === 'approved' && !$needsReview) {
+                $changedFields = array_values(array_unique(array_merge(
+                    array_keys($data),
+                    $spaceTypeIds !== null ? ['space_type_ids'] : [],
+                    $amenityIds !== null ? ['amenity_ids'] : []
+                )));
+                if ($changedFields !== []) {
+                    $audit = $this->pdo->prepare('INSERT INTO audit_logs (user_id, action, entity_type, entity_id, metadata) VALUES (?, ?, ?, ?, ?)');
+                    $audit->execute([
+                        $actorId,
+                        'room_updated_post_approval',
+                        'rooms',
+                        $roomId,
+                        json_encode([
+                            'changed_fields' => $changedFields,
+                            'review_status' => 'approved',
+                        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ]);
+                }
             }
 
             $this->pdo->commit();

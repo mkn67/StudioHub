@@ -15,7 +15,7 @@ const messages: Record<string, string> = {
   tool_calling_disabled: "Khả năng gọi công cụ đang tắt trong cấu hình Helpdesk.",
   tool_calling_unverified: "Cổng AI chưa được kiểm tra khả năng gọi công cụ. Trợ lý chưa thể trả lời.",
   generation_timeout: "AI phản hồi quá hạn. Bạn có thể thử lại cùng tin nhắn.",
-  verified_contact_required: "Cần đăng nhập bằng tài khoản thực hoặc xác minh liên hệ trước khi tạo ticket.",
+  verified_contact_required: "Vui lòng đăng nhập tài khoản để xác nhận tạo phiếu hỗ trợ.",
   authentication_required: "Cần đăng nhập bằng tài khoản hợp lệ.",
   resource_not_found: "Cuộc trò chuyện không còn khả dụng. Hãy xóa để bắt đầu lại.",
   rate_limited: "Bạn gửi quá nhiều yêu cầu. Vui lòng đợi một phút.",

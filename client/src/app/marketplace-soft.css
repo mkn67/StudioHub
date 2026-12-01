@@ -31,13 +31,7 @@ body:has(.hero) .home-categories .section-head{align-items:end;padding-bottom:22
 body:has(.hero) .home-categories .section-head h2{font-size:clamp(36px,5vw,64px);line-height:.98;letter-spacing:-.06em}
 body:has(.hero) .home-categories .section-head p{font-size:14px;line-height:1.7}
 body:has(.hero) .home-category-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
-body:has(.hero) .home-category-grid>a,body:has(.hero) .home-category-grid>a:first-child,body:has(.hero) .home-category-grid>a:last-child{position:relative;display:grid;grid-template-columns:1fr auto;grid-template-rows:150px auto 1fr;gap:10px;min-height:260px;padding:0 0 18px;border:1px solid #e2e8e3;border-radius:12px;background:#fff;overflow:hidden;box-shadow:0 4px 18px rgba(29,48,55,.055)}
-body:has(.hero) .home-category-grid>a:hover{transform:translateY(-3px);box-shadow:0 12px 28px rgba(29,48,55,.12)}
-.category-photo{grid-column:1/-1;width:100%;height:150px;object-fit:cover;transition:transform .35s ease}
-body:has(.hero) .home-category-grid>a:hover .category-photo{transform:scale(1.035)}
-body:has(.hero) .home-category-grid>a>span{padding-left:17px;font-size:18px;font-weight:700}
-body:has(.hero) .home-category-grid>a>svg{align-self:center;margin-right:16px}
-body:has(.hero) .home-category-grid>a>small{padding:0 17px;line-height:1.55}
+.category-photo{width:100%;height:100%;object-fit:cover;transition:transform .35s ease}
 .space-category-group>h3{display:flex;align-items:center;justify-content:space-between;margin:32px 0 14px;padding-bottom:10px;border-bottom:1px solid var(--line)}
 .space-category-group>h3 span{font-size:17px;font-weight:700}.space-category-group>h3 small{color:var(--muted);font-size:11px;font-weight:500}
 .purpose-discovery{border:1px solid #e1e8e3;border-radius:14px;background:#f2f5f1}
@@ -109,13 +103,13 @@ body:has(.hero) .purpose-card-copy h4{font-size:16px;line-height:1.35;letter-spa
 body:has(.hero) .purpose-card-copy p{font-size:13px;line-height:1.55}
 @media(max-width:900px){body:has(.hero) .home-category-grid{grid-template-columns:repeat(2,minmax(0,1fr))}body:has(.hero) .home-category-image-wrap{height:clamp(130px,22vw,180px)}}
 @media(max-width:640px){body:has(.hero) .home-category-grid{grid-template-columns:1fr;gap:12px}body:has(.hero) .home-category-grid .home-category-card{display:grid;grid-template-columns:112px minmax(0,1fr);min-height:124px;border-radius:15px}body:has(.hero) .home-category-image-wrap{width:112px;height:100%;min-height:124px}body:has(.hero) .home-category-copy{justify-content:center;gap:7px;padding:12px 13px}body:has(.hero) .home-category-title{font-size:15px}body:has(.hero) .home-category-copy small{font-size:12px;line-height:1.45}body:has(.hero) .space-category-group>h3{margin-top:26px}body:has(.hero) .purpose-discovery{border-radius:18px}}
-/* Override the older direct-child card grid rules retained for the legacy markup. */
-body:has(.hero) .space-category-group .home-category-grid>a.home-category-card{display:flex!important;flex-direction:column;align-items:stretch;min-width:0;width:100%;padding:0!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto 1fr!important;gap:0;border:1px solid #e5ebe7!important;border-radius:18px;background:#fff;box-shadow:0 8px 24px rgba(32,50,62,.09)!important;box-sizing:border-box}
-body:has(.hero) .space-category-group .home-category-grid>a.home-category-card>span{min-width:0;padding:0!important;font-size:inherit;font-weight:inherit;box-sizing:border-box}
+/* Clean category card grid rules after removing the conflicting legacy direct-child rules. */
+body:has(.hero) .space-category-group .home-category-grid>a.home-category-card{display:flex;flex-direction:column;align-items:stretch;min-width:0;width:100%;padding:0;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr;gap:0;border:1px solid #e5ebe7;border-radius:18px;background:#fff;box-shadow:0 8px 24px rgba(32,50,62,.09);box-sizing:border-box}
+body:has(.hero) .space-category-group .home-category-grid>a.home-category-card>span{min-width:0;padding:0;font-size:inherit;font-weight:inherit;box-sizing:border-box}
 body:has(.hero) .space-category-group .home-category-grid>a.home-category-card>.home-category-image-wrap{flex:none;width:100%;height:clamp(125px,15vw,190px)}
-body:has(.hero) .space-category-group .home-category-grid>a.home-category-card>.home-category-copy{flex:1;width:100%;padding:17px 18px 19px!important}
+body:has(.hero) .space-category-group .home-category-grid>a.home-category-card>.home-category-copy{flex:1;width:100%;padding:17px 18px 19px}
 body:has(.hero) .space-category-group .home-category-grid>a.home-category-card .home-category-title{font-size:clamp(16px,1.35vw,19px);font-weight:700}
-@media(max-width:640px){body:has(.hero) .space-category-group .home-category-grid>a.home-category-card{display:grid!important;grid-template-columns:112px minmax(0,1fr)!important;grid-template-rows:minmax(124px,auto)!important;flex-direction:initial;border-radius:15px}body:has(.hero) .space-category-group .home-category-grid>a.home-category-card>.home-category-image-wrap{width:112px;height:100%;min-height:124px}body:has(.hero) .space-category-group .home-category-grid>a.home-category-card>.home-category-copy{width:auto;padding:12px 13px!important}body:has(.hero) .space-category-group .home-category-grid>a.home-category-card .home-category-title{font-size:15px}}
+@media(max-width:640px){body:has(.hero) .space-category-group .home-category-grid>a.home-category-card{display:grid;grid-template-columns:112px minmax(0,1fr);grid-template-rows:minmax(124px,auto);flex-direction:initial;border-radius:15px}body:has(.hero) .space-category-group .home-category-grid>a.home-category-card>.home-category-image-wrap{width:112px;height:100%;min-height:124px}body:has(.hero) .space-category-group .home-category-grid>a.home-category-card>.home-category-copy{width:auto;padding:12px 13px}body:has(.hero) .space-category-group .home-category-grid>a.home-category-card .home-category-title{font-size:15px}}
 body:has(.hero) .home-featured-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch;gap:18px}
 body:has(.hero) .home-featured-grid .room-listing-card{height:100%;min-width:0;grid-template-rows:auto minmax(220px,1fr);border:1px solid #e5ebe7;border-radius:16px;box-shadow:0 8px 24px rgba(32,50,62,.08)}
 body:has(.hero) .home-featured-grid .room-listing-image{width:100%;aspect-ratio:4/3}

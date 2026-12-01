@@ -53,6 +53,8 @@ class BookingController
                 'minimum_advance_minutes' => (int) $result['policy']['minimum_advance_minutes'],
                 'deposit_percent' => (float) $result['policy']['deposit_percent'],
                 'cancel_hours' => (int) $result['policy']['cancel_hours'],
+                'change_hours' => (int) $result['policy']['change_hours'],
+                'overtime_per_30m' => (int) $result['policy']['overtime_per_30m'],
                 'refund_tiers' => array_values($result['policy']['refund_tiers']),
             ],
             'pricing'    => $result['pricing'],
@@ -112,9 +114,25 @@ class BookingController
         $user = $request->getAttribute('user');
 
         $status = trim((string) ($body['status'] ?? ''));
-        $result = $this->bookingService->updateStatus($id, $status, $user);
+        $overtimeMinutes = (int) ($body['overtime_minutes'] ?? 0);
+        $result = $this->bookingService->updateStatus($id, $status, $user, $overtimeMinutes);
 
         ApiResponse::ok($result, 'Cập nhật trạng thái đơn đặt phòng thành công');
+    }
+
+    /**
+     * POST /api/bookings/{id}/reschedule
+     * Customer authenticated endpoint to reschedule booking once before deadline
+     */
+    public function reschedule(Request $request, array $vars = []): void
+    {
+        $id = (int) ($vars['id'] ?? $request->param('id') ?? 0);
+        $body = $request->json();
+        $user = $request->getAttribute('user');
+
+        $result = $this->bookingService->reschedule($id, $body, $user);
+
+        ApiResponse::ok($result, 'Đổi lịch đơn đặt phòng thành công');
     }
 
     /**

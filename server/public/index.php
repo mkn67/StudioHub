@@ -47,6 +47,7 @@ use App\Modules\Account\AccountController;
 use App\Modules\Studios\StudioPolicyController;
 use App\Modules\Studios\HostRoomTypeController;
 use App\Modules\LegalContracts\LegalContractController;
+use App\Modules\Notifications\NotificationController;
 
 $router = new Router();
 $router->use(new CorsMiddleware());
@@ -54,16 +55,17 @@ $router->use(new CorsMiddleware());
 // Public health check route
 $router->get('/api/health', [HealthController::class, 'check']);
 $router->get('/health', [HealthController::class, 'check']);
-$router->get('/api/catalog', [App\Controllers\WorkspaceController::class, 'catalog']);
-$router->get('/api/workspace', [App\Controllers\WorkspaceController::class, 'state'], [new AuthMiddleware()]);
-$router->post('/api/commands', [App\Controllers\WorkspaceController::class, 'command'], [new AuthMiddleware()]);
-$router->post('/api/booking-quotes', [App\Controllers\WorkspaceController::class, 'quote'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
-$router->get('/api/reports', [App\Controllers\WorkspaceController::class, 'report'], [new AuthMiddleware()]);
+// Legacy monolithic Workspace routes removed in Stage 3 cleanup; use modular /api/rooms, /api/bookings, /api/host/*, and /api/admin/* endpoints.
 
 // --- Phase 3: Auth & Account Routes ---
 $router->post('/api/auth/register', [AuthController::class, 'register'], [new RateLimitMiddleware('register', 5, 900)]);
 $router->post('/api/auth/login', [AuthController::class, 'login'], [new RateLimitMiddleware('login')]);
+$router->post('/api/auth/forgot-password', [AuthController::class, 'forgotPassword'], [new RateLimitMiddleware('forgot-password', 5, 900)]);
+$router->post('/api/auth/reset-password', [AuthController::class, 'resetPassword'], [new RateLimitMiddleware('reset-password', 10, 900)]);
 $router->post('/api/auth/logout', [AuthController::class, 'logout'], [new AuthMiddleware()]);
+$router->get('/api/notifications', [NotificationController::class, 'index'], [new AuthMiddleware()]);
+$router->patch('/api/notifications/read-all', [NotificationController::class, 'markAllRead'], [new AuthMiddleware()]);
+$router->patch('/api/notifications/{id:\d+}/read', [NotificationController::class, 'markRead'], [new AuthMiddleware()]);
 $router->get('/api/auth/profile', [AuthController::class, 'profile'], [new AuthMiddleware()]);
 $router->patch('/api/auth/profile', [AuthController::class, 'updateProfile'], [new AuthMiddleware()]);
 $router->post('/api/host-applications', [HostApplicationController::class, 'submit'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
@@ -169,6 +171,7 @@ $router->get('/api/bookings/{id:\d+}', [BookingController::class, 'show'], [new 
 $router->get('/api/bookings/{id:\d+}/review', [ReviewController::class, 'showForBooking'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
 $router->post('/api/bookings/{id:\d+}/review', [ReviewController::class, 'createForBooking'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
 $router->patch('/api/bookings/{id:\d+}/status', [BookingController::class, 'updateStatus'], $hostMiddlewares);
+$router->post('/api/bookings/{id:\d+}/reschedule', [BookingController::class, 'reschedule'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
 $router->post('/api/bookings/{id:\d+}/cancel', [BookingController::class, 'cancel'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
 $router->post('/api/bookings/{id:\d+}/payments', [BookingController::class, 'pay'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
 

@@ -51,6 +51,17 @@ export type ApiRoom = {
     media_notice?: string | null;
     video_reference?: { url: string; label: string; kind: "reference-not-room-tour" } | null;
     rates?: Rate[];
+    policy?: {
+        payment_minutes: number;
+        deposit_percent: number;
+        cancel_hours: number;
+        change_hours: number;
+        overtime_per_30m: number;
+        open_hour: number;
+        close_hour: number;
+        buffer_minutes: number;
+        minimum_advance_minutes: number;
+    } | null;
     amenities?: { amenity_id: number; name: string }[];
     soundproof_level?: string | null;
     power_specs?: string | null;
@@ -85,6 +96,11 @@ export type ApiBooking = {
     deposit_amount: number;
     room_amount: number;
     equipment_amount: number;
+    reschedule_count?: number;
+    overtime_minutes?: number;
+    overtime_amount?: number;
+    change_hours?: number;
+    overtime_per_30m?: number;
     payments?: {
         payment_id: number;
         payment_type: string;
@@ -110,6 +126,8 @@ export type Quote = {
         minimum_advance_minutes: number;
         deposit_percent: number;
         cancel_hours: number;
+        change_hours?: number;
+        overtime_per_30m?: number;
         refund_tiers: { hours: number; percent: number }[];
     };
     pricing: {

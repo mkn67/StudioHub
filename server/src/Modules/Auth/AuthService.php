@@ -4,21 +4,25 @@ declare(strict_types=1);
 
 namespace App\Modules\Auth;
 
+use App\Core\Db;
 use App\Core\Validator;
 use App\Exceptions\ApiException;
 use App\Modules\Auth\UserRepository;
+use PDO;
 
 class AuthService
 {
     private UserRepository $userRepository;
     private JwtService $jwtService;
     private TokenRevocationRepository $tokenRevocations;
+    private ?PDO $pdo;
 
-    public function __construct(?UserRepository $userRepository = null, ?JwtService $jwtService = null, ?TokenRevocationRepository $tokenRevocations = null)
+    public function __construct(?UserRepository $userRepository = null, ?JwtService $jwtService = null, ?TokenRevocationRepository $tokenRevocations = null, ?PDO $pdo = null)
     {
         $this->userRepository = $userRepository ?? new UserRepository();
         $this->jwtService = $jwtService ?? new JwtService();
         $this->tokenRevocations = $tokenRevocations ?? new TokenRevocationRepository();
+        $this->pdo = $pdo;
     }
 
     /**
@@ -304,9 +308,109 @@ class AuthService
 
         return $this->getProfile($userId);
     }
+
+    /**
+     * Request a sandbox password-reset verification code (no SMTP required).
+     */
+    public function forgotPassword(array $input): array
+    {
+        $this->validateStrings($input);
+        Validator::assertValid($input, [
+            'email' => 'required|email|max:150',
+        ]);
+
+        $email = strtolower(trim((string) $input['email']));
+        $user = $this->userRepository->findByEmail($email);
+
+        $environment = strtolower((string) ($_ENV['APP_ENV'] ?? getenv('APP_ENV') ?: 'production'));
+        $isSandbox = in_array($environment, ['dev', 'test', 'local'], true);
+
+        $payload = [
+            'delivery'           => $isSandbox ? 'sandbox' : 'unavailable',
+            'expires_in_seconds' => 900,
+        ];
+
+        if ($user && ($user['status'] ?? 'active') !== 'locked') {
+            $pdo = $this->pdo ?? Db::getConnection();
+            $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+            $codeHash = hash('sha256', $code);
+            $expiresAt = date('Y-m-d H:i:s', time() + 900);
+
+            $invalidate = $pdo->prepare('UPDATE password_reset_requests SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL');
+            $invalidate->execute([(int) $user['user_id']]);
+
+            $insert = $pdo->prepare('INSERT INTO password_reset_requests (user_id, code_hash, expires_at) VALUES (?, ?, ?)');
+            $insert->execute([(int) $user['user_id'], $codeHash, $expiresAt]);
+
+            if ($isSandbox) {
+                $payload['development_code'] = $code;
+            }
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Reset password using sandbox verification code.
+     */
+    public function resetPassword(array $input): array
+    {
+        $this->validateStrings($input);
+        Validator::assertValid($input, [
+            'email'        => 'required|email|max:150',
+            'code'         => 'required|min:6|max:12',
+            'new_password' => 'required|min:8',
+        ]);
+
+        $email = strtolower(trim((string) $input['email']));
+        $code = trim((string) $input['code']);
+        $newPassword = (string) $input['new_password'];
+
+        $user = $this->userRepository->findByEmail($email);
+        if (!$user || ($user['status'] ?? 'active') === 'locked') {
+            throw new ApiException(400, 'invalid_reset_code', 'Mã khôi phục không hợp lệ hoặc đã hết hạn');
+        }
+
+        $pdo = $this->pdo ?? Db::getConnection();
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('
+                SELECT reset_id, code_hash
+                FROM password_reset_requests
+                WHERE user_id = ? AND used_at IS NULL AND expires_at > NOW()
+                ORDER BY reset_id DESC
+                LIMIT 1
+                FOR UPDATE
+            ');
+            $stmt->execute([(int) $user['user_id']]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$row || !hash_equals((string) $row['code_hash'], hash('sha256', $code))) {
+                throw new ApiException(400, 'invalid_reset_code', 'Mã khôi phục không hợp lệ hoặc đã hết hạn');
+            }
+
+            $mark = $pdo->prepare('UPDATE password_reset_requests SET used_at = NOW() WHERE reset_id = ?');
+            $mark->execute([(int) $row['reset_id']]);
+
+            $pwdUpd = $pdo->prepare('UPDATE users SET password_hash = ?, updated_at = NOW() WHERE user_id = ?');
+            $pwdUpd->execute([password_hash($newPassword, PASSWORD_BCRYPT), (int) $user['user_id']]);
+
+            $audit = $pdo->prepare("INSERT INTO audit_logs (user_id, action, entity_type, entity_id, metadata) VALUES (?, 'password_reset_completed', 'users', ?, JSON_OBJECT('mode', 'sandbox'))");
+            $audit->execute([(int) $user['user_id'], (int) $user['user_id']]);
+
+            $pdo->commit();
+            return ['reset' => true];
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
     private function validateStrings(array $input): void
     {
-        foreach(['full_name','email','password','phone','avatar_url','new_password','current_password'] as $field) {
+        foreach(['full_name','email','password','phone','avatar_url','new_password','current_password','code'] as $field) {
             if(isset($input[$field]) && !is_string($input[$field])) throw new ApiException(422,'validation_failed','Thông tin phải là chuỗi.',[['field'=>$field,'code'=>'invalid_type','message'=>'Thông tin phải là chuỗi.']]);
         }
         foreach(['password','new_password'] as $field) if(isset($input[$field]) && strlen($input[$field])>72) throw new ApiException(422,'validation_failed','Mật khẩu tối đa 72 byte.',[['field'=>$field,'code'=>'too_long','message'=>'Mật khẩu tối đa 72 byte.']]);

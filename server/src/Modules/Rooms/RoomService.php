@@ -357,7 +357,7 @@ class RoomService
      * @return array Updated room
      * @throws ApiException
      */
-    public function updateRoom(int $roomId, array $data): array
+    public function updateRoom(int $roomId, array $data, ?int $actorId = null): array
     {
         if (array_key_exists('studio_id', $data)) {
             throw new ApiException(400, 'cannot_change_studio', 'Không được phép thay đổi cơ sở studio của phòng');
@@ -382,7 +382,7 @@ class RoomService
             ? $data['amenity_ids']
             : null;
 
-        $this->roomRepo->updateRoom($roomId, $data, $spaceTypeIds, $amenityIds);
+        $this->roomRepo->updateRoom($roomId, $data, $spaceTypeIds, $amenityIds, $actorId);
         $room = $this->roomRepo->findRoomById($roomId);
         return $room ?: [];
     }

@@ -42,7 +42,8 @@ class AvailabilityService
      *     start_time: string,
      *     end_time: string,
      *     party_size?: int|string|null,
-     *     equipments?: array<int, array{equipment_id: int|string, quantity: int|string}>
+     *     equipments?: array<int, array{equipment_id: int|string, quantity: int|string}>,
+     *     exclude_booking_id?: int|string|null
      * } $request
      * @param bool $locking Whether to lock room and equipment rows FOR UPDATE
      * @param PDO|null $pdo Optional PDO instance (e.g. within an active transaction)
@@ -272,15 +273,20 @@ class AvailabilityService
 
         // 6. Check Room Schedule Conflict (Section 5.1)
         // Active bookings: confirmed, checked_in, or (pending and expires_at > NOW())
+        $excludeBookingId = (int) ($request['exclude_booking_id'] ?? 0);
         $conflictSql = "SELECT booking_id, booking_code, start_time, end_time, busy_start, busy_end "
             . "FROM bookings "
             . "WHERE room_id = ? "
+            . ($excludeBookingId > 0 ? "  AND booking_id <> ? " : "")
             . "  AND (status IN ('confirmed','checked_in') OR (status = 'pending' AND expires_at > NOW())) "
             . "  AND busy_start < ? AND busy_end > ? "
             . "LIMIT 1";
 
         $conflictStmt = $db->prepare($conflictSql);
-        $conflictStmt->execute([$roomId, $busyEnd, $busyStart]);
+        $conflictParams = $excludeBookingId > 0
+            ? [$roomId, $excludeBookingId, $busyEnd, $busyStart]
+            : [$roomId, $busyEnd, $busyStart];
+        $conflictStmt->execute($conflictParams);
         $existingBooking = $conflictStmt->fetch(PDO::FETCH_ASSOC);
 
         if ($existingBooking) {
@@ -308,11 +314,15 @@ class AvailabilityService
                 . "FROM booking_details bd "
                 . "JOIN bookings b ON bd.booking_id = b.booking_id "
                 . "WHERE bd.equipment_id = ? "
+                . ($excludeBookingId > 0 ? "  AND b.booking_id <> ? " : "")
                 . "  AND (b.status IN ('confirmed','checked_in') OR (b.status = 'pending' AND b.expires_at > NOW())) "
                 . "  AND b.busy_start < ? AND b.busy_end > ?";
 
             $eqUsageStmt = $db->prepare($eqUsageSql);
-            $eqUsageStmt->execute([$eqId, $busyEnd, $busyStart]);
+            $eqParams = $excludeBookingId > 0
+                ? [$eqId, $excludeBookingId, $busyEnd, $busyStart]
+                : [$eqId, $busyEnd, $busyStart];
+            $eqUsageStmt->execute($eqParams);
             $existingRows = $eqUsageStmt->fetchAll(PDO::FETCH_ASSOC);
 
             $peakUsage = StockCalculator::peakUsage($existingRows, $busyStart, $busyEnd);

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Building2, PanelLeftOpen, PanelLeftClose, Menu, LogOut, ArrowUpRight, ChevronDown, Settings, type LucideIcon } from "lucide-react";
 import { useApiSession } from "@/components/api-session";
+import { NotificationBell } from "@/components/notification-bell";
 import { Modal } from "@/components/ui";
 import { preferenceKey } from "./preferences";
 import { useWorkspacePreferences } from "./use-preferences";
@@ -53,7 +54,7 @@ export function ManagementWorkspace({ role, path, title, groups, context, childr
     <div className="host-sidebar-footer"><div className="host-identity"><span className="host-avatar">{initials}</span><div><strong>{session.user!.full_name}</strong><small>{role === "host" ? "Chủ Studio" : "Quản trị viên"}</small></div></div><Link href={`/${role}/settings`} title="Cài đặt"><Settings size={18}/><span>Cài đặt tài khoản</span></Link><button title="Đăng xuất" onClick={async () => { await session.logout(); router.push("/"); }}><LogOut size={18}/><span>Đăng xuất</span></button></div>
   </>;
   return <div className={`host-workspace management-workspace ${collapsed ? "host-is-collapsed" : ""}`} data-workspace-role={role} data-compact={preferences.compact} data-reduced-motion={preferences.reduceMotion}>
-    <aside className="host-sidebar">{navigation}</aside><div className="host-main"><header className="host-topbar"><div><button className="host-desktop-collapse host-icon-button" aria-label={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? <PanelLeftOpen size={20}/> : <PanelLeftClose size={20}/>}</button><button className="host-mobile-menu host-icon-button" aria-label={`Mở điều hướng ${name}`} aria-expanded={mobile} onClick={() => setMobile(true)}><Menu size={22}/></button><span><span className="workspace-breadcrumb-root">{name} <span aria-hidden="true">/</span> </span><strong>{title}</strong></span></div><AccountMenu role={role} context={context}/></header>
+    <aside className="host-sidebar">{navigation}</aside><div className="host-main"><header className="host-topbar"><div><button className="host-desktop-collapse host-icon-button" aria-label={collapsed ? "Mở rộng điều hướng" : "Thu gọn điều hướng"} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? <PanelLeftOpen size={20}/> : <PanelLeftClose size={20}/>}</button><button className="host-mobile-menu host-icon-button" aria-label={`Mở điều hướng ${name}`} aria-expanded={mobile} onClick={() => setMobile(true)}><Menu size={22}/></button><span><span className="workspace-breadcrumb-root">{name} <span aria-hidden="true">/</span> </span><strong>{title}</strong></span></div><div style={{ display: "flex", alignItems: "center", gap: "8px" }}><NotificationBell/><AccountMenu role={role} context={context}/></div></header>
       <main id="main-content" className="host-content" tabIndex={-1}>{session.error && <p className="host-form-error" role="alert">{session.error}</p>}{children}</main></div>
     {mobile && <Modal title={`Điều hướng ${name}`} onClose={() => setMobile(false)} className="host-dialog host-mobile-navigation"><div className="host-mobile-sidebar">{navigation}</div></Modal>}
   </div>;

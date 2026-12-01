@@ -355,6 +355,114 @@ try {
             [$zenithStudioId, $categoryId, $name, $brand, $price, $unit, $quantity, 'active']
         );
     }
+
+    // Seed sample refund exception cases (pending & failed) for Admin reconciliation in dev/test
+    $customerStmt = $pdo->prepare('SELECT user_id, full_name, email FROM users WHERE email = ? LIMIT 1');
+    $customerStmt->execute(['customer@studio.local']);
+    $demoCustomer = $customerStmt->fetch(PDO::FETCH_ASSOC);
+    $zenithRoomStmt = $pdo->prepare('SELECT r.room_id, rr.rate_id, rr.rate_unit, rr.unit_price FROM rooms r JOIN room_rates rr ON rr.room_id = r.room_id WHERE r.studio_id = ? AND rr.status = ? ORDER BY r.room_id ASC, rr.rate_id ASC LIMIT 1');
+    $zenithRoomStmt->execute([$zenithStudioId, 'active']);
+    $demoRoomRate = $zenithRoomStmt->fetch(PDO::FETCH_ASSOC);
+    if ($demoCustomer && $demoRoomRate) {
+        $demoCustomerId = (int) $demoCustomer['user_id'];
+        $demoRoomId = (int) $demoRoomRate['room_id'];
+        $demoRateId = (int) $demoRoomRate['rate_id'];
+        $demoUnit = (string) $demoRoomRate['rate_unit'];
+        $demoPrice = (float) $demoRoomRate['unit_price'];
+        $refundCases = [
+            ['code' => 'SH-SEED-RF-PENDING', 'status' => 'pending', 'reason' => 'customer_cancelled', 'amount' => 420000.00, 'offset_days' => 5],
+            ['code' => 'SH-SEED-RF-FAILED', 'status' => 'failed', 'reason' => 'host_rejected', 'amount' => 300000.00, 'offset_days' => 6],
+        ];
+        foreach ($refundCases as $case) {
+            $startDt = date('Y-m-d 10:00:00', strtotime('+' . $case['offset_days'] . ' days'));
+            $endDt = date('Y-m-d 12:00:00', strtotime('+' . $case['offset_days'] . ' days'));
+            $bookingId = ensureRow(
+                $pdo,
+                'SELECT booking_id FROM bookings WHERE booking_code = ?',
+                [$case['code']],
+                'INSERT INTO bookings (booking_code, room_id, customer_id, rate_id, booking_type, start_time, end_time, busy_start, busy_end, party_size, rate_unit, rental_units, room_unit_price, room_amount, equipment_amount, total_amount, deposit_amount, customer_name, customer_phone, customer_email, note, status, payment_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$case['code'], $demoRoomId, $demoCustomerId, $demoRateId, 'short_term', $startDt, $endDt, $startDt, $endDt, 2, $demoUnit, 2, $demoPrice, $case['amount'], 0.00, $case['amount'], $case['amount'], (string) ($demoCustomer['full_name'] ?: 'Demo Customer'), '0900000001', (string) $demoCustomer['email'], '[SEED] Sandbox refund reconciliation case', 'cancelled', 'refund_pending']
+            );
+            $paymentId = ensureRow(
+                $pdo,
+                'SELECT payment_id FROM payments WHERE booking_id = ? LIMIT 1',
+                [$bookingId],
+                'INSERT INTO payments (booking_id, payment_type, payment_method, amount, status, transaction_code, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [$bookingId, 'full', 'sandbox_qr', $case['amount'], 'success', 'PAY-' . $case['code'], 'pay-' . strtolower($case['code'])]
+            );
+            ensureRow(
+                $pdo,
+                'SELECT refund_id FROM booking_refunds WHERE payment_id = ?',
+                [$paymentId],
+                'INSERT INTO booking_refunds (payment_id, booking_id, amount, status, reason, transaction_code, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [$paymentId, $bookingId, $case['amount'], $case['status'], $case['reason'], 'BRF-' . $case['code'], 'brf-' . strtolower($case['code'])]
+            );
+        }
+
+        // Seed completed bookings + payments + room_reviews over the last 30 days for reports and ratings
+        $roomRatesStmt = $pdo->query("
+            SELECT r.room_id, r.studio_id, r.name, rr.rate_id, rr.rate_unit, rr.unit_price
+            FROM rooms r
+            JOIN room_rates rr ON rr.room_id = r.room_id
+            WHERE r.status = 'active' AND r.review_status = 'approved' AND rr.status = 'active'
+            ORDER BY r.room_id ASC, rr.rate_id ASC
+        ");
+        $roomsWithRates = $roomRatesStmt ? $roomRatesStmt->fetchAll(PDO::FETCH_ASSOC) : [];
+        $seenRooms = [];
+        $distinctRooms = [];
+        foreach ($roomsWithRates as $row) {
+            $rId = (int) $row['room_id'];
+            if (!isset($seenRooms[$rId])) {
+                $seenRooms[$rId] = true;
+                $distinctRooms[] = $row;
+            }
+        }
+        $reviewSamples = [
+            ['rating' => 5, 'text' => 'Phòng sạch sẽ, ánh sáng chuẩn và cách âm rất tốt cho buổi quay cả ngày.'],
+            ['rating' => 5, 'text' => 'Ekip hỗ trợ setup nhanh chóng, thiết bị bàn giao đầy đủ đúng giờ.'],
+            ['rating' => 4, 'text' => 'Không gian rộng rãi, thoáng mát, bảng giá và giờ check-in rõ ràng.'],
+            ['rating' => 5, 'text' => 'Chất lượng thu âm vượt kỳ vọng, không lọt tạp âm ngoài, chắc chắn sẽ quay lại.'],
+            ['rating' => 4, 'text' => 'Góc set đẹp, nguồn điện ổn định cho đèn công suất lớn.'],
+            ['rating' => 5, 'text' => 'Vị trí thuận tiện, phòng đúng như hình ảnh và mô tả trên StudioHub.'],
+        ];
+        $completedOffsets = [2, 5, 9, 13, 18, 24];
+        foreach ($completedOffsets as $idx => $daysAgo) {
+            if (empty($distinctRooms)) {
+                break;
+            }
+            $roomRow = $distinctRooms[$idx % count($distinctRooms)];
+            $bCode = sprintf('SH-SEED-DONE-%02d', $idx + 1);
+            $startDt = date('Y-m-d 09:00:00', strtotime("-{$daysAgo} days"));
+            $endDt = date('Y-m-d 12:00:00', strtotime("-{$daysAgo} days"));
+            $unitPrice = (float) $roomRow['unit_price'];
+            $units = 3;
+            $roomAmt = $unitPrice * $units;
+            $depositAmt = round($roomAmt * 0.30, 2);
+            $cBookingId = ensureRow(
+                $pdo,
+                'SELECT booking_id FROM bookings WHERE booking_code = ?',
+                [$bCode],
+                'INSERT INTO bookings (booking_code, room_id, customer_id, rate_id, booking_type, start_time, end_time, busy_start, busy_end, party_size, rate_unit, rental_units, room_unit_price, room_amount, equipment_amount, total_amount, deposit_amount, customer_name, customer_phone, customer_email, note, status, payment_status, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [$bCode, (int) $roomRow['room_id'], $demoCustomerId, (int) $roomRow['rate_id'], 'short_term', $startDt, $endDt, $startDt, $endDt, 4, (string) $roomRow['rate_unit'], $units, $unitPrice, $roomAmt, 0.00, $roomAmt, $depositAmt, (string) ($demoCustomer['full_name'] ?: 'Demo Customer'), '0900000001', (string) $demoCustomer['email'], '[SEED] Completed booking for analytics and reviews', 'completed', 'paid', $endDt]
+            );
+            ensureRow(
+                $pdo,
+                'SELECT payment_id FROM payments WHERE booking_id = ? LIMIT 1',
+                [$cBookingId],
+                'INSERT INTO payments (booking_id, payment_type, payment_method, amount, status, transaction_code, idempotency_key, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [$cBookingId, 'full', 'sandbox_qr', $roomAmt, 'success', 'PAY-' . $bCode, 'pay-' . strtolower($bCode), $startDt]
+            );
+            $sample = $reviewSamples[$idx % count($reviewSamples)];
+            ensureRow(
+                $pdo,
+                'SELECT review_id FROM room_reviews WHERE booking_id = ?',
+                [$cBookingId],
+                'INSERT INTO room_reviews (booking_id, room_id, customer_id, rating, review_text, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [$cBookingId, (int) $roomRow['room_id'], $demoCustomerId, $sample['rating'], $sample['text'], 'published', $endDt]
+            );
+        }
+    }
+
     $pdo->commit();
     echo "Example room catalog ready for host {$hostId}.\n";
 } catch (Throwable $error) {

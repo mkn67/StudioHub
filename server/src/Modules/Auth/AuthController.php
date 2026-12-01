@@ -64,5 +64,23 @@ class AuthController
         $updated = $this->authService->updateProfile((int) $user['user_id'], $request->json());
         ApiResponse::success($updated, 'Cập nhật thông tin thành công', 200);
     }
+
+    /**
+     * POST /api/auth/forgot-password
+     */
+    public function forgotPassword(Request $request): void
+    {
+        $result = $this->authService->forgotPassword($request->json());
+        ApiResponse::success($result, 'Nếu email tồn tại trên hệ thống, mã khôi phục mật khẩu đã được tạo.', 200);
+    }
+
+    /**
+     * POST /api/auth/reset-password
+     */
+    public function resetPassword(Request $request): void
+    {
+        $result = $this->authService->resetPassword($request->json());
+        ApiResponse::success($result, 'Đặt lại mật khẩu thành công. Bạn có thể đăng nhập bằng mật khẩu mới.', 200);
+    }
 }
 

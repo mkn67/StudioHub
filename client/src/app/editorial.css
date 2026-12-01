@@ -390,7 +390,7 @@ td small { font-size:11px; }
   .hero-editorial > p { font-size:15px; line-height:1.6; }
   .hero-search { margin-top:26px; padding:14px; grid-template-columns:1fr; gap:6px; box-shadow:var(--shadow-hard-sm); }
   .hero-search label,.hero-search label:nth-child(2) { padding:8px 4px; border-right:0; border-bottom:1px solid var(--line); }
-  .hero-search input,.hero-search select { min-height:40px!important; font-size:14px; }
+  .hero-search input,.hero-search select { min-height:40px; font-size:14px; }
   .hero-search .btn { margin:10px 3px 4px 0; height:48px; width:auto; }
   .hero-caption { bottom:14px; left:20px; right:20px; font-size:9px; gap:12px; }
   .hero-caption > span { padding:4px 6px; }

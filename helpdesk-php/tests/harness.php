@@ -8,8 +8,10 @@ function roomResponse(int $id,string $name): array {return apiResponse(['room_id
 function factsResponse(int $id,string $name): array {return apiResponse(['roomId'=>(string)$id,'text'=>$name.' — dữ liệu phòng đã xác minh.','missingFields'=>[],'checkedAt'=>date(DATE_ATOM)]);}
 function rateResponse(int $amount): array {return apiResponse([['rate_id'=>2,'rate_unit'=>'hour','unit_price'=>$amount,'unit_minutes'=>60,'minimum_units'=>1]]);}
 function roomContext(int $id): array {return ['surface'=>'public','scope'=>'catalog','roomId'=>$id];}
-test('HTTP boundary rejects guests before any database or identity API work',function(){
-    fails(fn()=>(new Application(config()))->dispatch('POST','/api/v1/helpdesk/conversations',['x-helpdesk-session'=>str_repeat('a',64)],[]),'authentication_required');
+test('HTTP boundary rejects missing bridge secret and invalid guest sessions before DB work',function(){
+    $cfg=config();
+    fails(fn()=>(new Application($cfg))->dispatch('POST','/api/v1/helpdesk/conversations',['x-helpdesk-session'=>str_repeat('a',64)],[]),'unauthorized_bridge');
+    fails(fn()=>(new Application($cfg))->dispatch('POST','/api/v1/helpdesk/conversations',['x-helpdesk-bridge'=>$cfg->secret(),'x-helpdesk-session'=>'invalid-short'],[]),'session_required');
 });
 test('current room is API verified before model reasoning and prices use its name',function(){
     $http=new FakeTransport([roomResponse(6,'Zenith Music Recording'),rateResponse(250000)]);

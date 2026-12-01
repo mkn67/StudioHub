@@ -60,7 +60,6 @@ final class Application
         // --- 1. Xác thực & kiểm tra nguồn gọi --------------------------------------------------
 
         $transport = new CurlTransport();
-        if (($headers['authorization'] ?? '') === '') throw new Failure('authentication_required', 401);
         $actor     = (new Identity($this->config, $transport))->resolve($headers);
 
         // Chấp nhận một hoặc nhiều origin, phân cách bằng dấu phẩy.
@@ -75,8 +74,10 @@ final class Application
         // --- 2. Giới hạn tần suất ---------------------------------------------------------------
 
         $store = new Store($this->config);
-        // Giới hạn theo từng người dùng (cấu hình được, 1–120 lượt/phút, mặc định 30)
-        $store->rate('owner:' . $actor->owner, $this->config->int('HELPDESK_RATE_LIMIT', 30, 1, 120));
+        $defaultRateLimit = $this->config->int('HELPDESK_RATE_LIMIT', 30, 1, 120);
+        // Giới hạn theo từng người dùng; khách vãng lai áp dụng ngưỡng chặt hơn (tối đa 15 lượt/phút)
+        $ownerRateLimit = $actor->authenticated() ? $defaultRateLimit : min(15, $defaultRateLimit);
+        $store->rate('owner:' . $actor->owner, $ownerRateLimit);
         // Giới hạn cứng theo nguồn gọi: 200 lượt/phút
         $store->rate('remote:' . $remote, 200);
 

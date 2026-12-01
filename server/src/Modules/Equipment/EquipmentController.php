@@ -45,7 +45,7 @@ class EquipmentController
         ]);
 
         \App\Modules\Shared\OwnershipGuard::assertOwnsStudio((int) $user['user_id'], (int) $body['studio_id']);
-        \App\Modules\Shared\OwnershipGuard::assertOwnsCategory((int) $user['user_id'], (int) $body['category_id']);
+        $body['category_id'] = $this->assertCategoryInStudio((int) $user['user_id'], $body['category_id'], (int) $body['studio_id']);
 
         $res = $this->equipmentService->createEquipment($body);
         ApiResponse::created($res, 'Tạo thiết bị thành công');
@@ -60,7 +60,7 @@ class EquipmentController
         $user = $request->user();
         $equipmentId = (int) ($vars['id'] ?? 0);
 
-        \App\Modules\Shared\OwnershipGuard::assertOwnsEquipment((int) $user['user_id'], $equipmentId);
+        $equipment = \App\Modules\Shared\OwnershipGuard::assertOwnsEquipment((int) $user['user_id'], $equipmentId);
 
         $body = $request->body();
         if (empty($body)) {
@@ -71,8 +71,25 @@ class EquipmentController
             throw new \App\Exceptions\ApiException(400, 'cannot_change_studio', 'Không được phép thay đổi studio của thiết bị');
         }
 
+        if (array_key_exists('category_id', $body)) {
+            $body['category_id'] = $this->assertCategoryInStudio((int) $user['user_id'], $body['category_id'], (int) $equipment['studio_id']);
+        }
+
         $res = $this->equipmentService->updateEquipment($equipmentId, $body);
         ApiResponse::success($res, 'Cập nhật thiết bị thành công');
+    }
+
+    private function assertCategoryInStudio(int $hostId, mixed $rawCategoryId, int $studioId): int
+    {
+        $categoryId = filter_var($rawCategoryId, FILTER_VALIDATE_INT);
+        if ($categoryId === false || $categoryId < 1) {
+            throw new \App\Exceptions\ApiException(400, 'invalid_category_id', 'category_id phải là số nguyên dương');
+        }
+        $category = \App\Modules\Shared\OwnershipGuard::assertOwnsCategory($hostId, (int) $categoryId);
+        if ((int) $category['studio_id'] !== $studioId) {
+            throw new \App\Exceptions\ApiException(400, 'category_studio_mismatch', 'Danh mục thiết bị không thuộc studio này');
+        }
+        return (int) $categoryId;
     }
 
     public function uploadImage(Request $request, array $vars): void

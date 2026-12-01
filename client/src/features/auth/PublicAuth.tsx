@@ -59,7 +59,7 @@ export function PublicAuth({ register = false }: { register?: boolean }) {
           {passwordError ? <span id="password-error" className={styles.error}>{passwordError}</span> : fieldError("password")}
           {register && <p id="password-hint" className={styles.hint}>Ít nhất 8 ký tự.</p>}
           {register && <label htmlFor="phone">Số điện thoại <span className={styles.optional}>(không bắt buộc)</span><input id="phone" name="phone" type="tel" placeholder="Nhập số điện thoại của bạn" autoComplete="tel" maxLength={20} aria-invalid={!!action.fieldErrors.phone} aria-describedby={action.fieldErrors.phone ? "phone-error" : undefined}/>{fieldError("phone")}</label>}
-          {!register && <details className={styles.recovery}><summary>Quên mật khẩu?</summary><p>StudioHub hiện chưa hỗ trợ đặt lại mật khẩu qua email. Chức năng khôi phục tài khoản chưa khả dụng trên website.</p></details>}
+          {!register && <div className={styles.recovery}><Link href="/forgot-password">Quên mật khẩu?</Link></div>}
           {register && <>
             <div className={styles.consent}>
               <input id="terms-acceptance" type="checkbox" checked={accepted} aria-required="true" aria-labelledby="consent-copy" aria-invalid={consentError} aria-describedby={consentError ? "consent-error" : undefined} onChange={event => { setAccepted(event.target.checked); setConsentError(false); }}/>

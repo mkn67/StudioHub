@@ -23,6 +23,8 @@ import { LegalPolicies } from "@/features/legal/policies";
 import { PublicHeaderMotion } from "./motion/public-interactions";
 import { PublicFooter } from "./PublicFooter";
 import { AboutPage } from "@/features/about/AboutPage";
+import { NotificationBell } from "./notification-bell";
+import { ForgotPasswordPage } from "@/features/auth/ForgotPassword";
 export default function Application() {
   const apiSession = useApiSession();
   const demoUser = useSession();
@@ -102,6 +104,7 @@ export default function Application() {
     else if (segments[0] === "rooms" && !segments[1]) content = <BackendSearchResults key={path} />;
     else if (segments[0] === "rooms") content = segments[2] === "book" ? <BackendBookingWizard key={segments[1]} id={segments[1]} /> : <BackendRoomDetail key={segments[1]} id={segments[1]} />;
     else if (["login", "register"].includes(segments[0])) content = <ApiAuth key={path} register={segments[0] === "register"} host={segments[1] === "host"} />;
+    else if (segments[0] === "forgot-password" && segments.length === 1) content = <ForgotPasswordPage key={path} />;
     else if (segments[0] === "profile") content = <ApiProfile key={user?.id ?? "guest"} />;
     else if (ops) content = <BackendOperations key={user?.id ?? "guest"} role={segments[0] as "host" | "admin"} segments={segments.slice(1)} />;
     else if (["my-bookings", "payment"].includes(segments[0])) content = <div className="container account-page">{!apiSession.ready ? <ApiMessage loading /> : apiSession.user?.role !== "customer" ? <Empty title="Đơn thuê của khách hàng" text="Đăng nhập bằng tài khoản khách hàng để tiếp tục." href="/login" label="Đăng nhập" /> : segments[1] && segments[1] !== "history" ? <BackendBookingDetail key={`${user?.id}:${segments[1]}`} id={segments[1]} payment={segments[0] === "payment"} /> : <BackendBookings key={`${user?.id}:${segments[1] === "history" ? "history" : "current"}`} history={segments[1] === "history"} />}</div>;
@@ -149,6 +152,7 @@ export default function Application() {
           ) : null}
         </nav>
         <div className="header-end">
+          {backendEnabled && apiSession.ready && apiSession.user && <NotificationBell/>}
           {backendEnabled && apiSession.ready && apiSession.user?.role === "customer" ? <CustomerAccountMenu/> : user ? (
             <>
               <Link className="account-link" href={accountHref}>

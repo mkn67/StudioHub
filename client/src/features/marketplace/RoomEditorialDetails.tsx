@@ -5,11 +5,13 @@ import { RoomRateSummary } from "./RoomDetailPresentation";
 
 function RoomRentalPolicies({ room }: { room: ApiRoom }) {
   const rules = room.rules?.trim();
+  const policy = room.policy;
   const long = !!rules && (rules.length > 320 || rules.split("\n").length > 4);
   return <section className="room-editorial-section" id="room-policies">
     <div className="room-policy-panel"><ShieldCheck size={24} aria-hidden="true"/><div>
       <h2>Những điều cần biết trước khi thuê</h2>
       {long ? <details><summary>Đọc nội quy phòng</summary><p className="room-rules-copy">{rules}</p></details> : <p className="room-rules-copy">{rules || "Studio chưa cập nhật nội quy cho phòng này. Vui lòng xác nhận trước khi đặt."}</p>}
+      {policy && <p className="room-studio-meta">Hoạt động {String(policy.open_hour).padStart(2, "0")}:00–{String(policy.close_hour).padStart(2, "0")}:00 · Cọc {policy.deposit_percent}% · Hủy trước {policy.cancel_hours} giờ · Đổi lịch trước {policy.change_hours} giờ · Dọn/setup {policy.buffer_minutes} phút{policy.overtime_per_30m > 0 ? ` · Quá giờ ${policy.overtime_per_30m.toLocaleString("vi-VN")} ₫/30 phút` : ""}.</p>}
     </div></div>
   </section>;
 }
