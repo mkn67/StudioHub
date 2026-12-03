@@ -11,7 +11,7 @@ use StudioHub\Helpdesk\Security\{Actor,Identity,IntentGuard};
 use StudioHub\Helpdesk\Persistence\Store;
 use StudioHub\Helpdesk\LLM\NineRouterClient;
 use StudioHub\Helpdesk\Agents\{AgentService,AgentOrchestrator,ToolRegistry};
-use StudioHub\Helpdesk\Tools\{Schema,PublicCatalog,PrivateBusinessAdapter};
+use StudioHub\Helpdesk\Tools\{Schema,PublicCatalog,PrivateBusinessAdapter,CatalogValueLinker,QueryPreParser};
 use StudioHub\Helpdesk\Http\CurlTransport;
 use StudioHub\Helpdesk\Tickets\TicketService;
 use StudioHub\Helpdesk\Handoff\StateMachine;
@@ -379,6 +379,132 @@ test('catalog page context guides room lookup and excludes support mutations',fu
     check($r['response']['state']!=='human_handoff');check($m->calls===2);
     fails(fn()=>Util::context(['surface'=>'public','scope'=>'catalog','roomId'=>'12']),'invalid_context');
     fails(fn()=>Util::context(['surface'=>'public','scope'=>'catalog','roomId'=>-1]),'invalid_context');
+});
+test('hidden tool aliases stay executable while shrinking tool schemas sent to model',function()use($guest){
+    $reg=new ToolRegistry();$reg->add('search_rooms','Search rooms',ToolRegistry::object(['query'=>ToolRegistry::string()],['query']),ToolRegistry::object(['ok'=>['type'=>'boolean']],['ok']),fn()=>['ok'=>true],fn()=>true);
+    $reg->alias('search_studios','search_rooms',true);
+    $names=array_column(array_column($reg->definitions($guest),'function'),'name');
+    check($names===['search_rooms']);
+    check($reg->execute('search_studios','{"query":"podcast"}',$guest)['result']['ok']===true);
+});
+test('Groq rate limit switches immediately to fallback model bucket without sleeping',function(){
+    $http=new FakeTransport([
+        ['status'=>429,'body'=>['error'=>['type'=>'tokens']],'headers'=>['retry-after'=>'12']],
+        ['status'=>200,'body'=>['choices'=>[['message'=>['role'=>'assistant','content'=>'{"kind":"greeting"}']]]]],
+    ]);
+    $cfg=config(['NINEROUTER_BASE_URL'=>'https://api.groq.com/openai/v1','NINEROUTER_MODEL'=>'qwen/qwen3.8-27b']);
+    $tools=[['type'=>'function','function'=>['name'=>'search_rooms','parameters'=>ToolRegistry::object(['keyword'=>ToolRegistry::string()],[])]]];
+    $r=(new NineRouterClient($cfg,$http))->complete([['role'=>'user','content'=>'Chào']],$tools,microtime(true)+2);
+    check($r['message']['content']==='{"kind":"greeting"}');
+    check(count($http->requests)===2);
+    check($http->requests[0]['body']['model']==='qwen/qwen3.8-27b');
+    check($http->requests[1]['body']['model']==='openai/gpt-oss-120b');
+    check($http->requests[1]['body']['reasoning_effort']==='low');
+    check($http->requests[1]['body']['parallel_tool_calls']===false);
+});
+test('catalog search normalizes district shorthand and retries Vietnamese keyword synonyms',function(){
+    $http=new FakeTransport([
+        ['status'=>200,'body'=>['status'=>'success','data'=>['items'=>[]]]],
+        ['status'=>200,'body'=>['status'=>'success','data'=>['items'=>[['room_id'=>1,'name'=>'Artemis Cyclorama','capacity'=>10,'description'=>'Phông vô cực']]]]],
+    ]);
+    $res=(new PublicCatalog(config(),$http))->search(['keyword'=>'chụp sản phẩm','district'=>'q.3']);
+    check(count($res['items'])===1 && $res['items'][0]['name']==='Artemis Cyclorama');
+    check(count($http->requests)===2);
+    parse_str(parse_url($http->requests[0]['url'],PHP_URL_QUERY),$q0);
+    parse_str(parse_url($http->requests[1]['url'],PHP_URL_QUERY),$q1);
+    check($q0['district']==='Quận 3' && $q1['district']==='Quận 3' && $q1['keyword']==='cyclorama');
+});
+test('room discovery and booking list responses include clean Vietnamese summaries',function()use($guest){
+    $http=new FakeTransport([
+        ['status'=>200,'body'=>['status'=>'success','data'=>['items'=>[['room_id'=>5,'name'=>'Studio Podcast Q3','capacity'=>4,'description'=>'Cách âm [evil](https://evil.test)','display_rate'=>['unit_price'=>250000,'rate_unit'=>'hour']]]]]],
+        bookingResponse([bookingRow()]),
+    ]);
+    $m=new ScriptedModel([
+        call('search_rooms',['keyword'=>'podcast']),
+        ['content'=>Util::json(['kind'=>'rooms'])],
+        call('get_my_bookings',['page'=>1],'call_2'),
+        ['content'=>Util::json(['kind'=>'my_bookings'])],
+    ]);
+    [$s]=readService($m,$http);$actor=customerActor();$id=$s->create([],$actor)['conversation']['id'];
+    $r=$s->send($id,['text'=>'Tìm phòng podcast','clientMessageId'=>Util::id()],$actor);
+    check(str_contains($r['response']['text'],'Studio Podcast Q3'));
+    check(str_contains($r['response']['text'],'250\\.000 VND'));
+    check(!str_contains($r['response']['text'],'[evil]('));
+    $b=$s->send($id,['text'=>'Đơn của tôi','clientMessageId'=>Util::id()],$actor);
+    check(str_contains($b['response']['text'],'SH-000007'));
+    check(str_contains($b['response']['text'],'chờ xác nhận'));
+    check(str_contains($b['response']['text'],'300.000 ₫'));
+});
+test('QueryPreParser extracts Vietnamese budgets, areas, people, districts and sorts with 0 tokens',function(){
+    $h1=QueryPreParser::parse('Tìm phòng quay podcast ở q.3 cho 6 người dưới 400k');
+    check(($h1['district']??null)==='Quận 3' && ($h1['people']??null)===6 && ($h1['max_price']??null)===400000);
+    $h2=QueryPreParser::parse('Phòng rộng trên 60m2 giá rẻ nhất tầm 1tr2 theo ngày');
+    check(($h2['min_area']??null)===60 && ($h2['sort']??null)==='price_asc' && ($h2['max_price']??null)===1200000 && ($h2['rate_unit']??null)==='day');
+    $h3=QueryPreParser::parse('So sánh phòng Artemis và Zenith');
+    check(($h3['compare_intent']??false)===true);
+});
+test('CatalogValueLinker resolves DB space_types and amenities and caches lookups in Store',function(){
+    $cfg=config();$store=new Store($cfg);$store->migrate();
+    $http=new FakeTransport([
+        apiResponse([['space_type_id'=>1,'name'=>'Cyclorama Studio','description'=>'chụp sản phẩm','category'=>'Visual']]),
+        apiResponse([['amenity_id'=>9,'name'=>'Điều hòa âm trần 4HP'],['amenity_id'=>6,'name'=>'Cách âm chuẩn STC 55']]),
+    ]);
+    $catalog=new PublicCatalog($cfg,$http,$store);
+    $linker=$catalog->valueLinker();
+    check($linker->resolveSpaceTypeId('chụp sản phẩm phông trắng')===1);
+    check($linker->resolveAmenityId('có máy lạnh')===9);
+    check(count($http->requests)===2);
+    // Fresh linker instance with empty transport reads from Store cache (0 extra HTTP calls)
+    $cachedCatalog=new PublicCatalog($cfg,new FakeTransport([]),$store);
+    check($cachedCatalog->valueLinker()->resolveAmenityId('cách âm')===6);
+});
+test('Execution-Guided Refiner relaxes strict empty multi-filter searches and explains why',function()use($guest){
+    $cfg=config(['STUDIOHUB_PUBLIC_TOOLS'=>'true']);$store=new Store($cfg);$store->migrate();global $corpus,$manifest;
+    $http=new FakeTransport([
+        ['status'=>200,'body'=>['status'=>'success','data'=>['items'=>[]]]],
+        ['status'=>200,'body'=>['status'=>'success','data'=>['items'=>[['room_id'=>3,'name'=>'Artemis Budget Podcast','capacity'=>4,'description'=>'Phòng thu nhỏ','display_rate'=>['unit_price'=>250000,'rate_unit'=>'hour']]]]]],
+    ]);
+    $m=new ScriptedModel([call('search_rooms',['keyword'=>'podcast','district'=>'Quận 3','max_price'=>200000]),['content'=>Util::json(['kind'=>'rooms'])]]);
+    $s=new AgentService($cfg,$store,new Repository($corpus,$manifest),$m,new PublicCatalog($cfg,$http,$store));
+    $id=$s->create([],$guest)['conversation']['id'];
+    $r=$s->send($id,['text'=>'Tìm phòng podcast Quận 3 dưới 200k','clientMessageId'=>Util::id()],$guest);
+    check($r['response']['state']==='answered' && $r['reasonCode']==='relaxed_match');
+    check(count($r['response']['cards'])===1 && $r['response']['cards'][0]['title']==='Artemis Budget Podcast');
+    check(str_contains($r['response']['text'],'280\\.000 ₫'));
+    check(count($http->requests)===2);
+});
+test('compare_rooms compares up to 3 rooms in one call without leaking private host fields',function()use($guest){
+    $cfg=config(['STUDIOHUB_PUBLIC_TOOLS'=>'true']);$store=new Store($cfg);$store->migrate();global $corpus,$manifest;
+    $http=new FakeTransport([
+        apiResponse(['room_id'=>1,'name'=>'Artemis Cyclorama','capacity'=>15,'area'=>75,'rules'=>'Dán đế giày [x](https://evil.test)','studio'=>['name'=>'Artemis Hub','district'=>'Quận 3','host_email'=>'secret@test'],'amenities'=>[['name'=>'Điều hòa 4HP']],'rates'=>[['unit_price'=>450000,'rate_unit'=>'hour']]]),
+        apiResponse(['room_id'=>2,'name'=>'Zenith Podcast','capacity'=>4,'area'=>25,'rules'=>null,'studio'=>['name'=>'Zenith Hub','district'=>'Bình Thạnh'],'amenities'=>[['name'=>'Cách âm STC 55']],'rates'=>[['unit_price'=>280000,'rate_unit'=>'hour']]]),
+    ]);
+    $m=new ScriptedModel([call('compare_rooms',['roomId1'=>1,'roomId2'=>2]),['content'=>Util::json(['kind'=>'compare'])]]);
+    $s=new AgentService($cfg,$store,new Repository($corpus,$manifest),$m,new PublicCatalog($cfg,$http,$store));
+    $id=$s->create([],$guest)['conversation']['id'];
+    $r=$s->send($id,['text'=>'So sánh phòng 1 và phòng 2','clientMessageId'=>Util::id()],$guest);
+    check($r['response']['state']==='answered' && count($r['response']['cards'])===2);
+    check(str_contains($r['response']['text'],'Artemis Cyclorama') && str_contains($r['response']['text'],'450.000 ₫'));
+    check(!str_contains(Util::json($r),'secret@test') && !str_contains($r['response']['text'],'[x]('));
+});
+test('Groq tool_use_failed rotates to fallback model without failing generic HTTP 400 contract',function(){
+    $http=new FakeTransport([
+        ['status'=>400,'body'=>['error'=>['type'=>'invalid_request_error','code'=>'tool_use_failed']]],
+        ['status'=>200,'body'=>['choices'=>[['message'=>['role'=>'assistant','content'=>'{"kind":"compare"}']]]]],
+    ]);
+    $cfg=config(['NINEROUTER_BASE_URL'=>'https://api.groq.com/openai/v1','NINEROUTER_MODEL'=>'openai/gpt-oss-120b']);
+    $r=(new NineRouterClient($cfg,$http))->complete([['role'=>'user','content'=>'So sánh']],[['type'=>'function','function'=>['name'=>'compare_rooms','parameters'=>ToolRegistry::object(['roomId1'=>['type'=>'integer'],'roomId2'=>['type'=>'integer']],['roomId1','roomId2'])]]],microtime(true)+2);
+    check($r['message']['content']==='{"kind":"compare"}' && count($http->requests)===2 && $http->requests[1]['body']['model']==='openai/gpt-oss-20b');
+});
+test('Gemini OpenAI-compat omits response_format on tool turns and flattens nullable schema types',function(){
+    $http=new FakeTransport([['status'=>200,'body'=>['choices'=>[['message'=>['role'=>'assistant','content'=>'{"kind":"greeting"}']]]]]]);
+    $cfg=config(['NINEROUTER_BASE_URL'=>'https://generativelanguage.googleapis.com/v1beta/openai','NINEROUTER_MODEL'=>'gemini-2.5-flash']);
+    $tools=[['type'=>'function','function'=>['name'=>'search_rooms','parameters'=>ToolRegistry::object(['district'=>['type'=>['string','null']],'rate_unit'=>['type'=>['string','null'],'enum'=>['hour',null]]],[])]]];
+    $r=(new NineRouterClient($cfg,$http))->complete([['role'=>'system','content'=>'Reply in JSON'],['role'=>'user','content'=>'Tìm phòng']],$tools,microtime(true)+2);
+    check($r['message']['content']==='{"kind":"greeting"}');
+    check(!isset($http->requests[0]['body']['response_format']));
+    check($http->requests[0]['body']['tools'][0]['function']['parameters']['properties']['district']['type']==='string');
+    check($http->requests[0]['body']['tools'][0]['function']['parameters']['properties']['rate_unit']['enum']===['hour']);
 });
 require __DIR__.'/readonly-tools.php';
 require __DIR__.'/harness.php';

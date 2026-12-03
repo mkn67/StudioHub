@@ -95,7 +95,7 @@ final class Application
             $store,
             $knowledge,
             new NineRouterClient($this->config, $transport),
-            new PublicCatalog($this->config, $transport)
+            new PublicCatalog($this->config, $transport, $store)
         );
 
         $tickets = new TicketService($store);

@@ -40,7 +40,7 @@ final class ReadOnlyTools
         ], ['state','data']);
         if ($this->config->bool('STUDIOHUB_PUBLIC_TOOLS')) {
             $registry->add('check_room_availability',
-                'Check one complete future interval using the authoritative evaluator. Vietnam time YYYY-MM-DD HH:mm:ss. Requires a real rate_id from pricing; ask if date, interval or room is ambiguous. No reservation. Equipment scope is empty: extra equipment is not checked.',
+                'Check one future interval (YYYY-MM-DD HH:mm:ss, Asia/Ho_Chi_Minh) with real rate_id from pricing. No hold, no extra equipment check.',
                 ToolRegistry::object(['room_id'=>$id,'rate_id'=>$id,'start_time'=>ToolRegistry::string(19),'end_time'=>ToolRegistry::string(19),'party_size'=>['type'=>'integer','minimum'=>1,'maximum'=>1000]], ['room_id','rate_id','start_time','end_time']),
                 $result,
                 function(array $args) use (&$evidence,$result): array {
@@ -52,7 +52,7 @@ final class ReadOnlyTools
         }
         if ($this->config->bool('STUDIOHUB_CUSTOMER_READ_TOOLS')) {
             $registry->add('get_my_bookings',
-                'List only the verified current Customer bookings, five per page. No user ID input. Stored status is not a payment settlement or cancellation eligibility proof. Booking detail endpoint is disabled because reading it can expire/refund a booking.',
+                'List current authenticated Customer bookings (5/page). Detail GET/refund/cancel APIs are disabled.',
                 ToolRegistry::object(['page'=>['type'=>'integer','minimum'=>1,'maximum'=>1000]], []), $result,
                 function(array $args, Actor $actor) use (&$evidence,$result): array {
                     $r = $this->bookings($args, $actor);

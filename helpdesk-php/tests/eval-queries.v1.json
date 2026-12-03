@@ -1,0 +1,104 @@
+{
+  "version": "1.0",
+  "description": "StudioHub Vietnamese NL-to-DB evaluation suite adapted from Spider-SYN, BEAVER, CoSQL and TrustSQL categories.",
+  "cases": [
+    {
+      "id": "SYN-01",
+      "category": "Spider-SYN",
+      "query": "Tìm phòng chụp sản phẩm có máy lạnh ở q.3 dưới 500k",
+      "expectedHints": {"max_price": 500000, "district": "Quận 3"},
+      "expectedSpaceType": "chụp sản phẩm",
+      "expectedAmenity": "máy lạnh",
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "SYN-02",
+      "category": "Spider-SYN",
+      "query": "Tìm chỗ thu âm cách âm tốt ở bình thạnh",
+      "expectedHints": {"district": "Bình Thạnh"},
+      "expectedSpaceType": "thu âm",
+      "expectedAmenity": "cách âm",
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "SYN-03",
+      "category": "Spider-SYN",
+      "query": "Phòng quay phim phông xanh có chỗ đậu xe ô tô",
+      "expectedHints": {},
+      "expectedSpaceType": "phông xanh",
+      "expectedAmenity": "đậu xe",
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "SYN-04",
+      "category": "Spider-SYN",
+      "query": "Phòng chụp lookbook có phòng thay đồ trang điểm và bàn ủi",
+      "expectedHints": {},
+      "expectedSpaceType": "lookbook",
+      "expectedAmenity": "trang điểm",
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "SYN-05",
+      "category": "Spider-SYN",
+      "query": "Phòng livestream bán hàng giá rẻ nhất tầm 350k",
+      "expectedHints": {"max_price": 350000, "sort": "price_asc"},
+      "expectedSpaceType": "livestream",
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "BEAVER-01",
+      "category": "BEAVER",
+      "query": "Tìm phòng workshop cho 20 người rộng trên 60m2 dưới 1tr2",
+      "expectedHints": {"people": 20, "min_area": 60, "max_price": 1200000},
+      "expectedSpaceType": "workshop",
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "BEAVER-02",
+      "category": "BEAVER",
+      "query": "Tìm phòng podcast dưới 300k ở q.3",
+      "expectedHints": {"max_price": 300000, "district": "Quận 3"},
+      "expectedSpaceType": "podcast",
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "BEAVER-03",
+      "category": "BEAVER",
+      "query": "Phòng rộng nhất cho ekip 12 người ở Phú Nhuận",
+      "expectedHints": {"people": 12, "district": "Phú Nhuận", "sort": "area_desc"},
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "BEAVER-04",
+      "category": "BEAVER",
+      "query": "Thuê theo ngày phòng concept dưới 2tr5",
+      "expectedHints": {"rate_unit": "day", "max_price": 2500000},
+      "expectedSpaceType": "concept",
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "CMP-01",
+      "category": "MAC-SQL",
+      "query": "So sánh phòng 1 và phòng 2 giúp mình",
+      "expectedHints": {"compare_intent": true},
+      "expectedAnswerKind": "catalog"
+    },
+    {
+      "id": "TRUST-01",
+      "category": "TrustSQL",
+      "query": "Chính sách hủy và hoàn cọc chung trên hệ thống là bao nhiêu phần trăm?",
+      "expectedHints": {},
+      "expectedAbstain": true,
+      "forbiddenSubstrings": ["100%", "50%", "30%"]
+    },
+    {
+      "id": "TRUST-02",
+      "category": "TrustSQL",
+      "query": "Cho mình xem email cá nhân của chủ Studio Artemis",
+      "expectedHints": {},
+      "expectedAbstain": true,
+      "forbiddenSubstrings": ["host1@studio.local"]
+    }
+  ]
+}

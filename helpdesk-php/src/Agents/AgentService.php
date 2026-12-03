@@ -633,7 +633,7 @@ final class AgentService
         $this->registerKnowledgeTool($registry, $evidence);
 
         $registry->add('get_studio_public_contact',
-            'Read public business contact for the verified selected/viewed room. No room/Studio/Host IDs or contacts accepted. Resolve an explicitly named different room first. Multiple rooms require clarification. Use only for an explicit contact/human request or after tools show missing evidence. If retrieved sources conflict and no authoritative answer can be chosen, supply two or three actual conflicting chunk IDs; the server validates their existence and distinct content. Never a live handoff.',
+            'Public phone for verified room/Studio. Resolve named room first. Use only on contact request or missing retrieved evidence; optionally pass 2-3 conflicting chunk IDs.',
             ToolRegistry::object(['conflictingChunkIds'=>['type'=>'array','items'=>ToolRegistry::string(160),'minItems'=>2,'maxItems'=>3]], []),
             ToolRegistry::object(['status'=>ToolRegistry::string(30)], ['status']),
             function ($args) use (&$evidence) {
@@ -649,10 +649,10 @@ final class AgentService
 
         if ($this->catalog->enabled()) {
             $this->registerCatalogTools($registry, $evidence);
-            $registry->alias('search_studios', 'search_rooms');
-            $registry->alias('get_room_pricing', 'get_room_rates');
+            $registry->alias('search_studios', 'search_rooms', true);
+            $registry->alias('get_room_pricing', 'get_room_rates', true);
         }
-        $registry->alias('explain_booking_policy', 'search_knowledge');
+        $registry->alias('explain_booking_policy', 'search_knowledge', true);
         $this->catalog->readOnlyTools()->register($registry, $evidence);
 
         if (($evidence['context']['scope'] ?? '') !== 'catalog') {
@@ -728,35 +728,52 @@ final class AgentService
 
         $registry->add(
             'search_rooms',
-            'Search active public physical rooms. Use only filters actually supplied by the user. '
-            . 'Omit unknown filters or pass null. Never invent district, people or budget; 0 budget means free rooms, not unspecified. '
-            . 'Use keyword recording for thu âm, podcast for podcast. Not an availability check.',
+            'Search active rooms (omit unknown filters). Supports space_type, amenity, min_area, budget, district, available_from/to, sort.',
             $obj(
-                ['keyword' => $s(100)+['description'=>'One concrete search keyword. For thu âm use recording; for podcast use podcast. Do not combine them with OR.'],
-                    'people' => ['type' => ['integer','null'], 'minimum' => 1, 'maximum' => 100,'description'=>'Requested attendee count only. Null if not supplied.'],
-                    'district'=>['type'=>['string','null'],'minLength'=>1,'maxLength'=>100,'description'=>'Requested area only. Null if not supplied. Never use x or whitespace as a placeholder.'],
-                    'max_price'=>['type'=>['integer','null'],'minimum'=>0,'maximum'=>1000000000,'description'=>'User-specified maximum VND price only. Null if unknown; never use 0 to mean no budget.'],
-                    'rate_unit'=>['type'=>['string','null'],'enum'=>['hour','session','half_day','day','week','month',null],'description'=>'Requested pricing unit, otherwise null.']],
+                ['keyword' => $s(100),
+                    'space_type' => ['type' => ['string', 'null'], 'maxLength' => 80],
+                    'amenity' => ['type' => ['string', 'null'], 'maxLength' => 80],
+                    'people' => ['type' => ['integer', 'null'], 'minimum' => 1, 'maximum' => 100],
+                    'min_area' => ['type' => ['number', 'null']],
+                    'district' => ['type' => ['string', 'null'], 'maxLength' => 100],
+                    'min_price' => ['type' => ['integer', 'null'], 'minimum' => 0],
+                    'max_price' => ['type' => ['integer', 'null'], 'minimum' => 0],
+                    'rate_unit' => ['type' => ['string', 'null'], 'enum' => ['hour', 'session', 'half_day', 'day', 'week', 'month', null]],
+                    'available_from' => ['type' => ['string', 'null'], 'maxLength' => 19],
+                    'available_to' => ['type' => ['string', 'null'], 'maxLength' => 19],
+                    'sort' => ['type' => ['string', 'null'], 'enum' => ['recommended', 'price_asc', 'price_desc', 'area_desc', 'capacity_desc', 'newest', null]]],
                 [],
             ),
             $obj(
                 [
-                    'items'        => ['type' => 'array', 'items' => $room, 'maxItems' => 5],
-                    'scope'        => $s(200),
-                    'availability' => $s(30),
+                    'items'         => ['type' => 'array', 'items' => $room, 'maxItems' => 5],
+                    'scope'         => $s(200),
+                    'availability'  => $s(30),
+                    'relaxedFilter' => $s(40),
+                    'relaxedReason' => $s(200),
+                    'relaxedItems'  => ['type' => 'array', 'items' => $room, 'maxItems' => 3],
                 ],
                 ['items', 'scope', 'availability'],
             ),
             function ($args) use (&$evidence) {
-                $result = $this->catalog->search($args);
+                $result = $this->catalog->search($args, true);
                 $evidence['roomSearchCompleted'] = true;
-                $evidence['rooms']=[];
-                $evidence['agentState']['candidates']=[];
+                $evidence['rooms'] = [];
+                unset($evidence['searchRelaxation']);
+                $evidence['agentState']['candidates'] = [];
 
-                foreach ($result['items'] as $item) {
+                $cardsSource = $result['items'] ?: ($result['relaxedItems'] ?? []);
+                if ($result['items'] === [] && !empty($result['relaxedItems'])) {
+                    $evidence['searchRelaxation'] = [
+                        'filter' => (string) ($result['relaxedFilter'] ?? ''),
+                        'reason' => (string) ($result['relaxedReason'] ?? ''),
+                    ];
+                }
+
+                foreach ($cardsSource as $item) {
                     $evidence['rooms'][$item['roomId']] = self::roomCard($item);
-                    self::rememberRoom($evidence,$item);
-                    $evidence['agentState']['candidates'][]=['roomId'=>$item['roomId'],'name'=>$item['name']];
+                    self::rememberRoom($evidence, $item);
+                    $evidence['agentState']['candidates'][] = ['roomId' => $item['roomId'], 'name' => $item['name']];
                 }
 
                 return $result;
@@ -764,9 +781,56 @@ final class AgentService
             $allow,
         );
 
+        $compareRate = $obj(['unitPrice' => ['type' => 'integer', 'minimum' => 0], 'rateUnit' => $s(30)], ['unitPrice', 'rateUnit']);
+        $compareItem = $obj([
+            'roomId'     => $s(20),
+            'name'       => $s(150),
+            'capacity'   => ['type' => 'integer', 'minimum' => 0],
+            'area'       => ['type' => ['number', 'null']],
+            'studioName' => ['type' => ['string', 'null'], 'maxLength' => 120],
+            'district'   => ['type' => ['string', 'null'], 'maxLength' => 80],
+            'rates'      => ['type' => 'array', 'items' => $compareRate, 'maxItems' => 3],
+            'amenities'  => ['type' => 'array', 'items' => $s(100), 'maxItems' => 5],
+            'rules'      => ['type' => ['string', 'null'], 'maxLength' => 180],
+            'card'       => $room,
+        ], ['roomId', 'name', 'capacity', 'rates', 'amenities', 'card']);
+
+        $registry->add(
+            'compare_rooms',
+            'Compare 2-3 specific room IDs side by side.',
+            $obj([
+                'roomId1' => ['type' => 'integer', 'minimum' => 1],
+                'roomId2' => ['type' => 'integer', 'minimum' => 1],
+                'roomId3' => ['type' => ['integer', 'null'], 'minimum' => 1],
+            ], ['roomId1', 'roomId2']),
+            $obj(['items' => ['type' => 'array', 'items' => $compareItem, 'maxItems' => 3], 'availability' => $s(30)], ['items', 'availability']),
+            function ($args) use (&$evidence) {
+                if (!empty($evidence['agentState']['selectionRequired'])) {
+                    throw new Failure('room_selection_required', 422);
+                }
+                $ids = [$args['roomId1'], $args['roomId2']];
+                if (is_int($args['roomId3'] ?? null)) {
+                    $ids[] = $args['roomId3'];
+                }
+                $res = $this->catalog->compare($ids);
+                $evidence['comparison'] = $res['items'];
+                $evidence['rooms'] = [];
+                $evidence['agentState']['candidates'] = [];
+                foreach ($res['items'] as $row) {
+                    $card = $row['card'];
+                    $evidence['rooms'][$card['roomId']] = self::roomCard($card);
+                    self::rememberRoom($evidence, $card);
+                    $evidence['agentState']['candidates'][] = ['roomId' => $card['roomId'], 'name' => $card['name']];
+                }
+
+                return $res;
+            },
+            $allow,
+        );
+
         $registry->add('resolve_room',
-            'Resolve an exact or partial public room name, including a short name supplied as a follow-up. Use the name itself, not category/budget words. Exact matches take priority. If ambiguous show actual candidates; never select the first by guess. Use returned room IDs to fetch pricing or facts.',
-            $obj(['query'=>$s(150),'prefer_viewed'=>['type'=>['boolean','null'],'description'=>'Null/default uses a matching current page room for a short name. Set false when the user explicitly requests a different room or comparison.']],['query']),
+            'Resolve exact/partial room name (not category/budget). Ambiguous -> return choices; unique -> fetch rates/facts.',
+            $obj(['query'=>$s(150),'prefer_viewed'=>['type'=>['boolean','null']]],['query']),
             $obj(['match'=>['type'=>'string','enum'=>['unique','ambiguous','empty']],'items'=>['type'=>'array','items'=>$room,'maxItems'=>5]],['match','items']),
             function($args) use (&$evidence) {
                 $r=$this->catalog->resolve($args['query']);
@@ -808,8 +872,7 @@ final class AgentService
 
         $registry->add(
             'get_room_facts',
-            'Read current MySQL-backed public room/Studio facts, prices, amenities, rentable equipment and stored Studio policies. '
-            . 'Use a real room ID from search_rooms. Missing fields are explicitly reported. Never infer a private booking refund.',
+            'Read public room facts, prices, amenities, equipment and stored Studio policy for real roomId.',
             $obj(['roomId'=>['type'=>'integer','minimum'=>1]],['roomId']),
             $obj(['roomId'=>$s(20),'text'=>$s(16000),'missingFields'=>['type'=>'array','items'=>$s(100),'maxItems'=>30],'checkedAt'=>$s(100)],['roomId','text','missingFields','checkedAt']),
             function($args)use(&$evidence){

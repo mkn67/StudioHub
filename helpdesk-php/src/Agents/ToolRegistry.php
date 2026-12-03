@@ -25,9 +25,9 @@ final class ToolRegistry
     /** Danh sách tool đã đăng ký, khóa theo tên tool. */
     private array $tools = [];
 
-    public function alias(string $name, string $existing): void
+    public function alias(string $name, string $existing, bool $hidden = false): void
     {
-        $this->tools[$name] = array_replace($this->tools[$existing], ['name'=>$name]);
+        $this->tools[$name] = array_replace($this->tools[$existing], ['name' => $name, 'hidden' => $hidden]);
     }
 
     /**
@@ -57,7 +57,7 @@ final class ToolRegistry
         $definitions = [];
 
         foreach ($this->tools as $tool) {
-            if (!$this->isAuthorized($tool, $actor)) {
+            if (!empty($tool['hidden']) || !$this->isAuthorized($tool, $actor)) {
                 continue;
             }
 

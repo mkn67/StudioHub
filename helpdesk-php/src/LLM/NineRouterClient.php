@@ -29,7 +29,7 @@ final class NineRouterClient implements LanguageModel
 
     /** Thời gian chờ giữa hai lần thử lại: tối thiểu và tối đa (giây). */
     private const MIN_RETRY_WAIT_SECONDS = 0.1;
-    private const MAX_RETRY_WAIT_SECONDS = 2;
+    private const MAX_RETRY_WAIT_SECONDS = 3;
 
     /** Thời gian tối đa (giây) cho việc lấy danh sách model. */
     private const MODELS_DEADLINE_SECONDS = 15;
@@ -59,6 +59,9 @@ final class NineRouterClient implements LanguageModel
 
     /** Các trường thống kê token được giữ lại. */
     private const USAGE_FIELDS = ['prompt_tokens', 'completion_tokens', 'total_tokens'];
+
+    /** Thứ tự model dự phòng mặc định trên Groq khi model chính chạm giới hạn 429. */
+    private const GROQ_FALLBACK_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
 
     public function __construct(private Config $config, private Transport $http)
     {
@@ -101,9 +104,37 @@ final class NineRouterClient implements LanguageModel
      */
     public function complete(array $messages, array $tools, float $deadline, mixed $toolChoice = 'auto'): array
     {
-        $body = $this->buildRequestBody($messages, $tools, $toolChoice);
+        $candidates = $this->candidateModels();
+        $lastError = null;
 
-        $response = $this->call('POST', '/chat/completions', $body, $deadline);
+        foreach ($candidates as $index => $model) {
+            $hasFallback = ($index + 1) < count($candidates);
+            $body = $this->buildRequestBody($messages, $tools, $toolChoice, $model);
+
+            try {
+                $response = $this->call('POST', '/chat/completions', $body, $deadline, $hasFallback);
+                break;
+            } catch (Failure $e) {
+                if (in_array($e->reason, ['provider_rate_limited', 'provider_tool_use_failed'], true)
+                    && $hasFallback
+                    && ($deadline - microtime(true)) > self::MIN_REMAINING_SECONDS
+                ) {
+                    $lastError = $e;
+                    continue;
+                }
+                if ($e->reason === 'provider_tool_use_failed') {
+                    throw new Failure('provider_unavailable', 503);
+                }
+                throw $e;
+            }
+        }
+
+        if (!isset($response)) {
+            if ($lastError !== null && $lastError->reason === 'provider_rate_limited') {
+                throw $lastError;
+            }
+            throw new Failure('provider_unavailable', 503);
+        }
 
         $message = $response['choices'][0]['message'] ?? null;
         if (!is_array($message) || ($message['role'] ?? '') !== 'assistant') {
@@ -139,7 +170,7 @@ final class NineRouterClient implements LanguageModel
      *
      * @return array Phần body đã giải mã của phản hồi thành công (2xx).
      */
-    private function call(string $method, string $path, ?array $body, float $deadline): array
+    private function call(string $method, string $path, ?array $body, float $deadline, bool $switchOnRateLimit = false): array
     {
         $key = $this->config->get('NINEROUTER_API_KEY');
         $base = CurlTransport::base(
@@ -188,8 +219,15 @@ final class NineRouterClient implements LanguageModel
                 return $response['body'];
             }
 
-            // Lỗi không thể thử lại, hoặc đã hết số lần thử.
-            if (!in_array($status, self::RETRYABLE_STATUSES, true) || $attempt >= $maxRetries) {
+            $errorCode = $response['body']['error']['code'] ?? null;
+            $isToolUseRetry = $status === 400 && $errorCode === 'tool_use_failed';
+
+            // Lỗi không thể thử lại, chạm giới hạn khi còn model dự phòng, hoặc đã hết số lần thử.
+            if ((!in_array($status, self::RETRYABLE_STATUSES, true) && !$isToolUseRetry)
+                || ($status === 429 && $switchOnRateLimit)
+                || ($isToolUseRetry && ($switchOnRateLimit || $attempt >= 1))
+                || $attempt >= $maxRetries
+            ) {
                 // Log only bounded diagnostic metadata, never prompts, keys or error messages.
                 $error = $response['body']['error'] ?? [];
                 $knownCodes = ['invalid_request_error', 'invalid_api_key', 'model_not_found',
@@ -204,7 +242,8 @@ final class NineRouterClient implements LanguageModel
                         'tool_choice', 'response_format', 'temperature', 'max_tokens',
                         'max_completion_tokens', 'parallel_tool_calls', 'reasoning_effort'], true) ? $error['param'] : null,
                 ], JSON_UNESCAPED_SLASHES));
-                throw new Failure($status === 429 ? 'provider_rate_limited' : 'provider_unavailable', 503);
+                $reason = $status === 429 ? 'provider_rate_limited' : ($isToolUseRetry ? 'provider_tool_use_failed' : 'provider_unavailable');
+                throw new Failure($reason, 503);
             }
 
             $wait = min(
@@ -229,11 +268,75 @@ final class NineRouterClient implements LanguageModel
     // =====================================================================
 
     /**
+     * Trả về danh sách model ưu tiên: model chính trước, theo sau là model dự phòng khi gặp 429.
+     *
+     * @return string[]
+     */
+    private function candidateModels(): array
+    {
+        $primary = $this->config->get('NINEROUTER_MODEL');
+        if ($primary === '') {
+            throw new Failure('model_not_configured', 503);
+        }
+
+        $candidates = [$primary];
+        $configured = $this->config->get('NINEROUTER_FALLBACK_MODELS');
+        $fallbacks = $configured !== ''
+            ? array_filter(array_map('trim', explode(',', $configured)), static fn (string $m): bool => $m !== '')
+            : ($this->isGroqHost() ? self::GROQ_FALLBACK_MODELS : []);
+
+        foreach ($fallbacks as $model) {
+            if (!in_array($model, $candidates, true)) {
+                $candidates[] = $model;
+            }
+        }
+
+        return $candidates;
+    }
+
+    private function isGroqHost(): bool
+    {
+        return parse_url($this->config->get('NINEROUTER_BASE_URL'), PHP_URL_HOST) === 'api.groq.com';
+    }
+
+    private function isGeminiHost(): bool
+    {
+        return parse_url($this->config->get('NINEROUTER_BASE_URL'), PHP_URL_HOST) === 'generativelanguage.googleapis.com';
+    }
+
+    /**
+     * Gemini OpenAI-compat rejects JSON Schema array types such as ["string", "null"].
+     */
+    private static function sanitizeToolsForGemini(array $tools): array
+    {
+        $walk = static function (mixed $node) use (&$walk): mixed {
+            if (!is_array($node)) {
+                return $node;
+            }
+            if (isset($node['type']) && is_array($node['type'])) {
+                $nonNull = array_values(array_filter($node['type'], static fn (mixed $t): bool => $t !== 'null'));
+                $node['type'] = $nonNull[0] ?? 'string';
+                if (isset($node['enum']) && is_array($node['enum'])) {
+                    $node['enum'] = array_values(array_filter($node['enum'], static fn (mixed $v): bool => $v !== null));
+                }
+            }
+            foreach ($node as $k => $v) {
+                if ($k !== 'type' && $k !== 'enum') {
+                    $node[$k] = $walk($v);
+                }
+            }
+            return $node;
+        };
+
+        return array_map($walk, $tools);
+    }
+
+    /**
      * Dựng body gửi tới /chat/completions.
      */
-    private function buildRequestBody(array $messages, array $tools, mixed $toolChoice): array
+    private function buildRequestBody(array $messages, array $tools, mixed $toolChoice, ?string $modelOverride = null): array
     {
-        $model = $this->config->get('NINEROUTER_MODEL');
+        $model = $modelOverride ?? $this->config->get('NINEROUTER_MODEL');
         if ($model === '') {
             throw new Failure('model_not_configured', 503);
         }
@@ -246,7 +349,8 @@ final class NineRouterClient implements LanguageModel
             'max_tokens'  => self::MAX_COMPLETION_TOKENS,
         ];
 
-        $isGroq = parse_url($this->config->get('NINEROUTER_BASE_URL'), PHP_URL_HOST) === 'api.groq.com';
+        $isGroq = $this->isGroqHost();
+        $isGemini = $this->isGeminiHost();
         if ($isGroq) {
             unset($body['max_tokens']);
             $body['max_completion_tokens'] = self::MAX_COMPLETION_TOKENS;
@@ -261,14 +365,14 @@ final class NineRouterClient implements LanguageModel
         }
 
         // Chỉ bật JSON mode khi system prompt yêu cầu trả JSON và cấu hình cho phép.
-        // During Groq tool turns, rely on the JSON instruction plus the existing
+        // During Groq/Gemini tool turns, rely on the JSON instruction plus the existing
         // strict final-response validator; reserve response_format for plain chat.
-        if (!($isGroq && $tools) && $this->expectsJsonReply($messages) && $this->config->get('NINEROUTER_JSON_MODE', 'true') === 'true') {
+        if (!(($isGroq || $isGemini) && $tools) && $this->expectsJsonReply($messages) && $this->config->get('NINEROUTER_JSON_MODE', 'true') === 'true') {
             $body['response_format'] = ['type' => 'json_object'];
         }
 
         if ($tools) {
-            $body['tools'] = $tools;
+            $body['tools'] = $isGemini ? self::sanitizeToolsForGemini($tools) : $tools;
             $body['tool_choice'] = $toolChoice;
         }
 
