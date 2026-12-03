@@ -117,6 +117,11 @@ try {
     foreach ([
         ['Wifi 1Gbps Dedicated', 'wifi'],
         ['Phòng thay đồ & Makeup riêng', 'user-check'],
+        ['Điều hòa âm trần 4HP', 'wind'],
+        ['Bàn ủi hơi nước công nghiệp', 'shirt'],
+        ['Đèn gương LED Hollywood', 'sun'],
+        ['Chỗ đậu ô tô & xe máy', 'car'],
+        ['Pantry trà cafe miễn phí', 'coffee'],
         ['Mạng LAN riêng cho livestream', 'wifi'],
         ['Booth thu âm và loa kiểm âm', 'music'],
         ['Phông xanh và hệ thống treo đèn', 'video'],
@@ -330,9 +335,35 @@ try {
         }
     }
 
+    $artemisStudioId = (int) $studioIds['Artemis'];
+    $artemisCategories = [];
+    foreach (['Đèn & Nguồn Sáng', 'Softbox & Tản Sáng', 'Phông Nền & Đạo Cụ'] as $name) {
+        $artemisCategories[$name] = ensureRow(
+            $pdo,
+            'SELECT category_id FROM equipment_categories WHERE studio_id = ? AND name = ?',
+            [$artemisStudioId, $name],
+            'INSERT INTO equipment_categories (studio_id, name) VALUES (?, ?)',
+            [$artemisStudioId, $name]
+        );
+    }
+    foreach ([
+        [$artemisCategories['Đèn & Nguồn Sáng'], 'Đèn Godox AD600 Pro', 'Godox', 'Đèn flash ngoài trời và phòng studio công suất 600Ws', 50000, 'hour', 4],
+        [$artemisCategories['Softbox & Tản Sáng'], 'Softbox Bát Giác Nanlite 120cm', 'Nanlite', 'Softbox tản sáng mịn kèm tổ ong định hướng', 80000, 'session', 6],
+        [$artemisCategories['Phông Nền & Đạo Cụ'], 'Phông Giấy Colorama Arctic White', 'Colorama', 'Cuộn phông giấy trắng khổ lớn 2.72m x 11m', 150000, 'session', 3],
+        [$artemisCategories['Phông Nền & Đạo Cụ'], 'Ghế Sofa Da Chesterfield Vintage', 'Handmade', 'Sofa da bò nhập khẩu phong cách hoàng gia Anh', 200000, 'session', 2],
+    ] as [$categoryId, $name, $brand, $description, $price, $unit, $quantity]) {
+        ensureRow(
+            $pdo,
+            'SELECT equipment_id FROM equipments WHERE studio_id = ? AND name = ?',
+            [$artemisStudioId, $name],
+            'INSERT INTO equipments (studio_id, category_id, name, brand, description, unit_price, pricing_unit, total_quantity, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [$artemisStudioId, $categoryId, $name, $brand, $description, $price, $unit, $quantity, 'active']
+        );
+    }
+
     $zenithStudioId = (int) $studioIds['Zenith'];
     $categories = [];
-    foreach (['Thiết bị livestream', 'Thiết bị thu âm nhạc'] as $name) {
+    foreach (['Microphone & Thu Âm', 'Đèn LED Quay Phim', 'Thiết bị livestream', 'Thiết bị thu âm nhạc'] as $name) {
         $categories[$name] = ensureRow(
             $pdo,
             'SELECT category_id FROM equipment_categories WHERE studio_id = ? AND name = ?',
@@ -342,17 +373,20 @@ try {
         );
     }
     foreach ([
-        [$categories['Thiết bị livestream'], 'Ring Light Livestream 18 inch', 'Neewer', 60000, 'session', 4],
-        [$categories['Thiết bị livestream'], 'Máy quay Sony ZV-E10', 'Sony', 150000, 'hour', 2],
-        [$categories['Thiết bị thu âm nhạc'], 'Micro Condenser NT1', 'Rode', 90000, 'hour', 2],
-        [$categories['Thiết bị thu âm nhạc'], 'MIDI Controller 49 phím', 'Arturia', 70000, 'session', 2],
-    ] as [$categoryId, $name, $brand, $price, $unit, $quantity]) {
+        [$categories['Microphone & Thu Âm'], 'Micro Shure SM7B', 'Shure', 'Micro thu âm giọng nói tiêu chuẩn vàng cho Podcast', 60000, 'hour', 4],
+        [$categories['Microphone & Thu Âm'], 'Bàn Trộn Âm Thanh Rodecaster Pro II', 'Rode', 'Integrated audio production studio cho 4 người', 250000, 'session', 2],
+        [$categories['Đèn LED Quay Phim'], 'Đèn Aputure 300d Mark II', 'Aputure', 'Đèn LED daylight siêu sáng chỉ số CRI 96+', 80000, 'hour', 3],
+        [$categories['Thiết bị livestream'], 'Ring Light Livestream 18 inch', 'Neewer', 'Đèn vòng ánh sáng liên tục cho gian hàng trực tuyến', 60000, 'session', 4],
+        [$categories['Thiết bị livestream'], 'Máy quay Sony ZV-E10', 'Sony', 'Máy quay phát trực tiếp kèm nguồn liên tục', 150000, 'hour', 2],
+        [$categories['Thiết bị thu âm nhạc'], 'Micro Condenser NT1', 'Rode', 'Micro thu âm giọng hát kèm pop filter', 90000, 'hour', 2],
+        [$categories['Thiết bị thu âm nhạc'], 'MIDI Controller 49 phím', 'Arturia', 'Bàn phím MIDI cho sản xuất âm nhạc', 70000, 'session', 2],
+    ] as [$categoryId, $name, $brand, $description, $price, $unit, $quantity]) {
         ensureRow(
             $pdo,
             'SELECT equipment_id FROM equipments WHERE studio_id = ? AND name = ?',
             [$zenithStudioId, $name],
-            'INSERT INTO equipments (studio_id, category_id, name, brand, unit_price, pricing_unit, total_quantity, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            [$zenithStudioId, $categoryId, $name, $brand, $price, $unit, $quantity, 'active']
+            'INSERT INTO equipments (studio_id, category_id, name, brand, description, unit_price, pricing_unit, total_quantity, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [$zenithStudioId, $categoryId, $name, $brand, $description, $price, $unit, $quantity, 'active']
         );
     }
 

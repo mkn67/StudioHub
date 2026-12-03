@@ -49,23 +49,57 @@ export function RestRoomCreate({ studioId, onClose, onSaved }: { studioId: strin
 }
 export function RestHostPolicies() {
   const { studios, studioId, selectStudio } = useHostContext();
-  return <><HostPageHeader title="Chính sách Studio" description="Cấu hình điều kiện thuê của Studio."/><HostResourceState resource={studios}/><label>Studio<select value={studioId} onChange={e => { if (window.confirm("Chuyển Studio và bỏ thay đổi chưa lưu?")) selectStudio(e.target.value); }}>{studios.data?.map(s => <option key={s.studio_id} value={s.studio_id}>{s.name}</option>)}</select></label>{studioId && <RestPolicyForm key={studioId} studioId={studioId}/>}</>;
+  const studioSelector = studios.data?.length ? <label className="host-policy-studio-select"><span>Studio</span><select value={studioId} onChange={e => { if (window.confirm("Chuyển Studio và bỏ thay đổi chưa lưu?")) selectStudio(e.target.value); }}>{studios.data.map(s => <option key={s.studio_id} value={s.studio_id}>{s.name}</option>)}</select></label> : null;
+  return <><HostPageHeader title="Chính sách Studio" description="Cấu hình điều kiện thuê của Studio." action={studioSelector}/><HostResourceState resource={studios}/>{studioId && <RestPolicyForm key={studioId} studioId={studioId}/>}</>;
 }
+const policySections: { title: string; subtitle: string; fields: [string, string, number, number][] }[] = [
+  {
+    title: "Giờ hoạt động & lịch hẹn",
+    subtitle: "Khung giờ nhận khách, thời gian chuẩn bị giữa các lượt và hạn đặt trước tối thiểu.",
+    fields: [
+      ["open_hour", "Giờ mở cửa", 0, 23],
+      ["close_hour", "Giờ đóng cửa", 1, 24],
+      ["buffer_minutes", "Thời gian dọn/setup giữa hai lượt (phút)", 0, 480],
+      ["minimum_advance_minutes", "Thời gian đặt trước tối thiểu (phút)", 0, 10080],
+    ],
+  },
+  {
+    title: "Đặt cọc, thanh toán & thay đổi lịch",
+    subtitle: "Tỷ lệ đặt cọc, thời hạn giữ chỗ chờ thanh toán và điều kiện hủy/đổi lịch.",
+    fields: [
+      ["deposit_percent", "Tỷ lệ cọc (%)", 0, 100],
+      ["payment_minutes", "Hạn thanh toán (phút)", 1, 1440],
+      ["cancel_hours", "Hạn hủy (giờ)", 0, 720],
+      ["change_hours", "Hạn đổi lịch (giờ)", 0, 720],
+    ],
+  },
+];
 function RestPolicyForm({ studioId }: { studioId: string }) {
   const resource = useResource(`/api/host/policies?studio_id=${studioId}`, record), action = useApiAction(), [saved, setSaved] = useState(false);
   const policy = resource.data;
-  return <HostPanel title="Điều kiện thuê và hoàn cọc"><HostResourceState resource={resource}/>{policy && <form key={JSON.stringify(policy)} className="workspace-account-form" onChange={() => setSaved(false)} onSubmit={e => {
+  return <HostPanel title="Điều kiện thuê và hoàn cọc" description="Thông số mới được áp dụng cho các đơn đặt phòng tạo sau khi lưu."><HostResourceState resource={resource}/>{policy && <form key={JSON.stringify(policy)} className="workspace-account-form host-policy-form" onChange={() => setSaved(false)} onSubmit={e => {
     e.preventDefault(); const data = new FormData(e.currentTarget); setSaved(false);
     void action.run(async () => {
       let refund_tiers: unknown;
       try { refund_tiers = JSON.parse(String(data.get("refund_tiers"))); } catch { throw new Error("Mốc hoàn cọc cần là mảng JSON hợp lệ."); }
       await apiRequest("/api/host/policies", { method: "PATCH", body: { studio_id: Number(studioId), ...Object.fromEntries(["payment_minutes", "deposit_percent", "cancel_hours", "change_hours", "overtime_per_30m", "open_hour", "close_hour", "buffer_minutes", "minimum_advance_minutes"].map(key => [key, Number(data.get(key))])), refund_tiers } }); resource.reload(); setSaved(true);
     });
-  }}><fieldset className="host-fields" disabled={action.busy}>{[
-    ["payment_minutes", "Hạn thanh toán (phút)", 1, 1440], ["deposit_percent", "Tỷ lệ cọc (%)", 0, 100], ["cancel_hours", "Hạn hủy (giờ)", 0, 720], ["change_hours", "Hạn đổi lịch (giờ)", 0, 720], ["overtime_per_30m", "Phí quá giờ / 30 phút (VND)", 0, 100000000], ["open_hour", "Giờ mở cửa", 0, 23], ["close_hour", "Giờ đóng cửa", 1, 24], ["buffer_minutes", "Thời gian dọn/setup giữa hai lượt (phút)", 0, 480], ["minimum_advance_minutes", "Thời gian đặt trước tối thiểu (phút)", 0, 10080],
-  ].map(([key, label, min, max]) => <label key={String(key)}>{String(label)}<input name={String(key)} type="number" min={Number(min)} max={Number(max)} required defaultValue={text(policy[String(key)], "")}/></label>)}<RefundTiers initial={policy.refund_tiers}/></fieldset>{action.error && <p className="host-form-error" role="alert">{action.error}</p>}{saved && <p className="host-success" role="status">Chính sách đã được máy chủ lưu.</p>}<button className="btn" disabled={action.busy}>Lưu chính sách</button></form>}</HostPanel>;
+  }}><fieldset className="host-policy-sections" disabled={action.busy}>
+    {policySections.map(section => <section className="host-policy-group" key={section.title}>
+      <div className="host-policy-group-head"><h3>{section.title}</h3><p>{section.subtitle}</p></div>
+      <div className="host-fields">{section.fields.map(([key, label, min, max]) => <label key={key}>{label}<input name={key} type="number" min={min} max={max} required defaultValue={text(policy[key], "")}/></label>)}</div>
+    </section>)}
+    <section className="host-policy-group">
+      <div className="host-policy-group-head"><h3>Phụ thu quá giờ</h3><p>Áp dụng khi chốt đơn hoàn thành có thời gian trả phòng trễ sau check-in.</p></div>
+      <div className="host-policy-overtime-row">
+        <label>Phí quá giờ / 30 phút (VND)<input name="overtime_per_30m" type="number" min={0} max={100000000} required defaultValue={text(policy.overtime_per_30m, "")}/></label>
+        <p className="host-policy-overtime-hint">Đặt <strong>0</strong> nếu Studio không thu phụ phí quá giờ. Hệ thống làm tròn theo từng block 30 phút khi chốt đơn.</p>
+      </div>
+    </section>
+    <RefundTiers initial={policy.refund_tiers}/>
+  </fieldset><div className="workspace-form-footer"><div className="host-policy-feedback">{action.error ? <p className="host-form-error" role="alert">{action.error}</p> : saved ? <p className="host-success" role="status">Chính sách đã được máy chủ lưu.</p> : <span>Máy chủ sẽ kiểm tra tính hợp lệ của các mốc trước khi cập nhật.</span>}</div><button className="btn" disabled={action.busy}>Lưu chính sách</button></div></form>}</HostPanel>;
 }
 function RefundTiers({ initial }: { initial: unknown }) {
   const [tiers, setTiers] = useState(() => records(initial).map(t => ({ hours: text(t.hours, ""), percent: text(t.percent, "") })));
-  return <fieldset className="workspace-refund-tiers"><legend>Mốc hoàn cọc</legend><input type="hidden" name="refund_tiers" value={JSON.stringify(tiers.map(t => ({ hours: Number(t.hours), percent: Number(t.percent) })))}/>{tiers.map((tier, index) => <div className="host-actions" key={index}><label>Trước giờ thuê (giờ)<input type="number" aria-label={`Mốc ${index + 1} số giờ`} min={0} required value={tier.hours} onChange={e => setTiers(tiers.map((t, i) => i === index ? { ...t, hours: e.target.value } : t))}/></label><label>Tỷ lệ hoàn (%)<input type="number" aria-label={`Mốc ${index + 1} tỷ lệ hoàn`} min={0} max={100} required value={tier.percent} onChange={e => setTiers(tiers.map((t, i) => i === index ? { ...t, percent: e.target.value } : t))}/></label><button type="button" className="btn secondary" onClick={() => setTiers(tiers.filter((_, i) => i !== index))}>Bỏ mốc {index + 1}</button></div>)}<button className="btn secondary" type="button" disabled={tiers.length >= 10} onClick={() => setTiers([...tiers, { hours: "", percent: "" }])}>Thêm mốc hoàn cọc</button><p>Sắp xếp mốc giảm dần theo số giờ. Máy chủ kiểm tra chính sách trước khi lưu.</p></fieldset>;
+  return <fieldset className="workspace-refund-tiers"><legend className="host-sr-only">Mốc hoàn cọc</legend><input type="hidden" name="refund_tiers" value={JSON.stringify(tiers.map(t => ({ hours: Number(t.hours), percent: Number(t.percent) })))}/><div className="host-policy-tiers-head"><div><h3>Mốc hoàn cọc khi hủy</h3><p>Sắp xếp mốc giảm dần theo số giờ. Máy chủ kiểm tra chính sách trước khi lưu.</p></div><button className="btn secondary" type="button" disabled={tiers.length >= 10} onClick={() => setTiers([...tiers, { hours: "", percent: "" }])}>Thêm mốc hoàn cọc</button></div>{tiers.length > 0 ? <div className="host-policy-tier-list">{tiers.map((tier, index) => <div className="host-policy-tier-row" key={index}><label>Trước giờ thuê (giờ)<input type="number" aria-label={`Mốc ${index + 1} số giờ`} min={0} required value={tier.hours} onChange={e => setTiers(tiers.map((t, i) => i === index ? { ...t, hours: e.target.value } : t))}/></label><label>Tỷ lệ hoàn (%)<input type="number" aria-label={`Mốc ${index + 1} tỷ lệ hoàn`} min={0} max={100} required value={tier.percent} onChange={e => setTiers(tiers.map((t, i) => i === index ? { ...t, percent: e.target.value } : t))}/></label><button type="button" className="btn secondary" onClick={() => setTiers(tiers.filter((_, i) => i !== index))}>Bỏ mốc {index + 1}</button></div>)}</div> : <p className="host-policy-tiers-empty">Chưa có mốc hoàn cọc tự động. Nhấn “Thêm mốc hoàn cọc” nếu muốn cấu hình mức hoàn theo thời hạn hủy.</p>}</fieldset>;
 }

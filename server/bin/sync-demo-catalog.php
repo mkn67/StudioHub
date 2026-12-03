@@ -106,6 +106,7 @@ try {
             $removedImageIds[] = (int) $image['image_id'];
         }
         if(!empty($r['new']))foreach($r['amenity_names']??[] as $name){
+            $db->prepare('INSERT IGNORE INTO amenities(name,icon) VALUES(?,?)')->execute([$name,'check']);
             $db->prepare('INSERT IGNORE INTO room_amenities(room_id,amenity_id) SELECT ?,amenity_id FROM amenities WHERE name=?')->execute([$roomId,$name]);
         }
     }
