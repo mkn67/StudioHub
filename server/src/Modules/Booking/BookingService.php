@@ -57,17 +57,17 @@ class BookingService
 
         $customerName = trim((string) ($request['customer_name'] ?? ''));
         if ($customerName === '') {
-            $customerName = $authUser['name'];
+            $customerName = trim((string) ($authUser['name'] ?? $authUser['full_name'] ?? ''));
         }
 
         $customerEmail = trim((string) ($request['customer_email'] ?? ''));
         if ($customerEmail === '') {
-            $customerEmail = $authUser['email'];
+            $customerEmail = trim((string) ($authUser['email'] ?? ''));
         }
 
         $customerPhone = trim((string) ($request['customer_phone'] ?? ''));
         if ($customerPhone === '') {
-            $customerPhone = (string) ($authUser['phone'] ?? '');
+            $customerPhone = trim((string) ($authUser['phone'] ?? ''));
         }
 
         if ($customerName === '' || $customerEmail === '' || $customerPhone === '') {
@@ -792,9 +792,6 @@ class BookingService
                 WHERE booking_id = ?
             ');
             $upd->execute([$eval['start_time'], $eval['end_time'], $eval['busy_start'], $eval['busy_end'], $bookingId]);
-
-            $resUpd = $this->pdo->prepare("UPDATE inventory_reservations SET reserved_from = ?, reserved_until = ? WHERE booking_id = ? AND status = 'reserved'");
-            $resUpd->execute([$eval['busy_start'], $eval['busy_end'], $bookingId]);
 
             $this->bookingRepo->insertAuditLog(
                 (int) $authUser['user_id'],

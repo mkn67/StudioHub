@@ -366,6 +366,7 @@ class BookingRepository
                 amount,
                 status,
                 transaction_code,
+                idempotency_key,
                 paid_at
             ) VALUES (
                 :booking_id,
@@ -374,6 +375,7 @@ class BookingRepository
                 :amount,
                 :status,
                 :transaction_code,
+                :idempotency_key,
                 :paid_at
             )
         ");
@@ -385,6 +387,7 @@ class BookingRepository
             'amount'           => $data['amount'],
             'status'           => $data['status'] ?? 'success',
             'transaction_code' => $data['transaction_code'],
+            'idempotency_key'  => $data['idempotency_key'] ?? ('pmt-' . $data['booking_id'] . '-' . $data['payment_type'] . '-' . $data['transaction_code']),
             'paid_at'          => $data['paid_at'] ?? date('Y-m-d H:i:s'),
         ]);
 

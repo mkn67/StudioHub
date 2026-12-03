@@ -102,13 +102,13 @@ export function Home() {
         <div className="hero-shade" />
         <div className="hero-inner">
           <div className="hero-editorial">
-          <span className="hero-kicker">Không gian sáng tạo · StudioHub UIT</span>
+          <span className="hero-kicker">Đặt không gian quay chụp · TP. Hồ Chí Minh</span>
           <h1 className="riso-headline" id="home-title">
-                  <span className="motion-line"><span className="motion-line-text">Tìm studio.</span></span>
-                  <span className="hero-emphasis motion-line"><span className="motion-line-text">Bắt đầu sáng tạo.</span></span>
+                  <span className="motion-line"><span className="motion-line-text">Đúng phòng bạn cần.</span></span>
+                  <span className="hero-emphasis motion-line"><span className="motion-line-text">Rõ lịch, rõ giá.</span></span>
           </h1>
           <p>
-            Chụp ảnh, quay phim hay thu âm — chọn không gian phù hợp và xem thông tin thuê rõ ràng.
+            Xem diện tích, thiết bị đi kèm, lịch trống thực tế và đặt giữ chỗ theo giờ hoặc theo buổi.
           </p>
           </div>
           <form

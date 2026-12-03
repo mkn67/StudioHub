@@ -188,7 +188,9 @@
 .password button:hover { background: #e4f3f7; }
 .hint { color: #526570; font-size: 12px; margin: 0; line-height: 1.6; }
 .optional { color: #526570; font-weight: 400; font-size: 12px; }
-.recovery { margin: 3px 0 5px; font-size: 12px; line-height: 1.7; }
+.recovery { margin: 4px 0 6px; font-size: 13px; line-height: 1.7; text-align: right; }
+.recovery a { color: #086981; font-weight: 600; text-decoration: none; }
+.recovery a:hover { text-decoration: underline; text-underline-offset: 4px; }
 .recovery summary { width: fit-content; margin-left: auto; color: #0b657d; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; }
 .recovery p { padding: 12px 14px; background: #e6f2f6; border-left: 3px solid #0b657d; margin: 12px 0 0; }
 .consent { display: flex; align-items: flex-start; gap: 11px; margin: 15px 0 5px; font-size: 13px; line-height: 1.9; }

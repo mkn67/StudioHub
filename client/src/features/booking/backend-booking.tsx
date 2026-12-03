@@ -18,6 +18,19 @@ const paymentStatusLabels: Record<string, string> = {
     partially_refunded: "Đã hoàn một phần",
     refunded: "Đã hoàn tiền (sandbox)",
 };
+const paymentTypeLabels: Record<string, string> = {
+    deposit: "Tiền cọc",
+    remaining: "Phần còn lại",
+    full: "Thanh toán đủ",
+    refund: "Hoàn tiền",
+};
+const paymentTxStatusLabels: Record<string, string> = {
+    success: "Thành công",
+    pending: "Đang xử lý",
+    processing: "Đang xử lý",
+    failed: "Thất bại",
+    refunded: "Đã hoàn",
+};
 
 function paymentStatusFor(booking: ApiBooking): string {
     if (booking.payment_status) return booking.payment_status;
@@ -387,12 +400,28 @@ export function BackendBookings({ host = false, history = false }: {
     const [page, setPage] = useState(1), [status, setStatus] = useState(history ? "completed" : "");
     const list = useResource<BookingPage>(`/api/bookings?page=${page}&limit=12&status=${status}`);
     const statusOptions = history ? Object.entries(bookingLabels).filter(([key]) => ["completed", "cancelled", "rejected", "expired"].includes(key)) : Object.entries(bookingLabels);
-    return <section><h1>{host ? "Quản lý đơn thuê" : history ? "Lịch sử thuê" : "Đơn của tôi"}</h1>
-      {history && <p>Các đơn đã kết thúc. Chọn trạng thái để xem lại từng nhóm đơn.</p>}
-      {!host && !history && <p>Đơn “Đang xử lý” có thể đang chờ thanh toán hoặc chờ Studio xác nhận. Mở mã đơn để xem hạn xử lý.</p>}
-      <label>Trạng thái<select value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}>
-        {!history && <option value="">Tất cả</option>}{statusOptions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-      </select></label><button className="btn secondary" onClick={list.reload}>Làm mới</button><ApiMessage loading={list.loading} error={list.error}/>{list.data && <><div className="api-table-wrap"><table><thead><tr><th>Mã đơn</th><th>Phòng</th><th>Bắt đầu</th><th>Trạng thái đơn</th><th>Thanh toán</th><th>Tổng</th></tr></thead><tbody>{list.data.items.map(b => <tr key={b.booking_id}><td><Link href={`${host ? "/host/bookings" : "/my-bookings"}/${b.booking_id}`}>{b.booking_code}</Link></td><td>{b.room_name}</td><td>{formatApiTime(b.start_time)}</td><td>{bookingLabels[b.status] ?? b.status}</td><td><span className={`payment-badge ${paymentStatusFor(b)}`}>{paymentStatusLabels[paymentStatusFor(b)] ?? paymentStatusFor(b)}</span></td><td>{money(b.total_amount)}</td></tr>)}</tbody></table></div>{!list.data.items.length && <p>{history ? "Chưa có đơn nào ở trạng thái này." : "Chưa có đơn thuê phù hợp."}</p>}<div className="actions"><button className="btn secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Trang trước</button><span>Trang {page} / {list.data.total_pages}</span><button className="btn secondary" disabled={page >= list.data.total_pages} onClick={() => setPage(page + 1)}>Trang sau</button></div></>}</section>;
+    return <section className="booking-manage-page">
+      <div className="booking-manage-head">
+        <div>
+          <p className="booking-eyebrow">{host ? "Quản lý vận hành" : "Theo dõi đặt phòng"}</p>
+          <h1>{host ? "Quản lý đơn thuê" : history ? "Lịch sử thuê" : "Đơn của tôi"}</h1>
+          {history && <p className="booking-manage-lead">Các đơn đã kết thúc. Chọn trạng thái để xem lại từng nhóm đơn.</p>}
+          {!host && !history && <p className="booking-manage-lead">Đơn “Đang xử lý” có thể đang chờ thanh toán hoặc chờ Studio xác nhận. Mở mã đơn để xem hạn xử lý.</p>}
+        </div>
+        <div className="booking-manage-toolbar">
+          <label className="booking-filter-field">
+            <span>Trạng thái</span>
+            <select value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}>
+              {!history && <option value="">Tất cả</option>}
+              {statusOptions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>
+          <button className="btn secondary" onClick={list.reload}>Làm mới</button>
+        </div>
+      </div>
+      <ApiMessage loading={list.loading} error={list.error}/>
+      {list.data && <><div className="surface booking-table-card"><div className="api-table-wrap"><table><thead><tr><th>Mã đơn</th><th>Phòng</th><th>Bắt đầu</th><th>Trạng thái đơn</th><th>Thanh toán</th><th>Tổng</th></tr></thead><tbody>{list.data.items.map(b => <tr key={b.booking_id}><td><Link className="booking-code-link" href={`${host ? "/host/bookings" : "/my-bookings"}/${b.booking_id}`}>{b.booking_code}</Link></td><td><span className="booking-room-cell">{b.room_name}</span></td><td>{formatApiTime(b.start_time)}</td><td><span className={`booking-status-pill ${b.status}`}>{bookingLabels[b.status] ?? b.status}</span></td><td><span className={`payment-badge ${paymentStatusFor(b)}`}>{paymentStatusLabels[paymentStatusFor(b)] ?? paymentStatusFor(b)}</span></td><td className="booking-money-cell">{money(b.total_amount)}</td></tr>)}</tbody></table></div>{!list.data.items.length && <p className="booking-empty-note">{history ? "Chưa có đơn nào ở trạng thái này." : "Chưa có đơn thuê phù hợp."}</p>}</div><div className="actions booking-pagination"><button className="btn secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Trang trước</button><span>Trang {page} / {list.data.total_pages}</span><button className="btn secondary" disabled={page >= list.data.total_pages} onClick={() => setPage(page + 1)}>Trang sau</button></div></>}
+    </section>;
 }
 export function BackendBookingDetail({ id, host = false, payment = false }: {
     id: string;
@@ -414,37 +443,101 @@ export function BackendBookingDetail({ id, host = false, payment = false }: {
     const pendingMessage = b?.status === "pending" ? paid > 0 ? "Đã ghi nhận thanh toán · đang chờ Studio xác nhận" : "Đang giữ lịch tạm thời · chờ thanh toán" : null;
     const overtimeBlocks = overtimeMinutes > 0 ? Math.ceil(overtimeMinutes / 30) : 0;
     const estimatedOvertimeFee = overtimeBlocks * (b?.overtime_per_30m ?? 0);
-    return <section><h1>{payment ? "Thanh toán sandbox" : "Chi tiết đơn thuê"}</h1><ApiMessage loading={booking.loading} error={booking.error || action.error}/><button className="btn secondary" onClick={booking.reload}>Làm mới</button>{b && <><h2>{b.booking_code} · {b.room_name}</h2><p className="booking-status-explainer"><strong>{pendingMessage ?? bookingLabels[b.status] ?? b.status}</strong></p><p><span className={`payment-badge ${paymentStatus}`}>Thanh toán: {paymentStatusLabels[paymentStatus] ?? paymentStatus}</span></p><p>{formatApiTime(b.start_time)} – {formatApiTime(b.end_time)}</p>{b.status === "pending" && b.expires_at && <BookingExpiry expiresAt={b.expires_at} paid={paid > 0}/>}<p>Tổng: {money(b.total_amount)} · Cọc: {money(b.deposit_amount)} · Đã ghi nhận: {money(paid)}</p>{(b.overtime_amount ?? 0) > 0 && <p>Phụ thu quá giờ ({b.overtime_minutes ?? 0} phút): {money(b.overtime_amount ?? 0)}</p>}
-    <h2>Giao dịch</h2>{b.payments?.length ? <ul>{b.payments.map(p => <li key={p.payment_id}>{p.payment_type}: {money(p.amount)} · {p.status}</li>)}</ul> : <p>Chưa có giao dịch.</p>}
-    {!host && ["pending", "confirmed", "checked_in"].includes(b.status) && <><p>Thanh toán mô phỏng trên máy chủ, không chuyển tiền thật. Khoản cần hoàn mới chỉ được ghi nhận; chưa có hoàn tiền thật.</p><label className="checkbox-label"><input type="checkbox" checked={sandboxConsent} onChange={e => setSandboxConsent(e.target.checked)}/> Tôi hiểu đây là thanh toán sandbox.</label><div className="actions">{b.status === "pending" && paid === 0 && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => mutate("payments", { payment_type: "deposit", payment_method: "sandbox_qr" })}>Mô phỏng trả cọc</button>}{["confirmed", "checked_in"].includes(b.status) && paid < Number(b.total_amount) && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => mutate("payments", { payment_type: "remaining", payment_method: "sandbox_qr" })}>Mô phỏng trả phần còn lại</button>}{["pending", "confirmed"].includes(b.status) && (b.reschedule_count ?? 0) < 1 && <button className="btn secondary" disabled={action.busy} onClick={() => { if (!rescheduleDate) setRescheduleDate(sqlVietnamTime(new Date(Date.now() + 86400000)).slice(0, 10)); setRescheduleOpen(v => !v); }}>Đổi lịch</button>}{["pending", "confirmed"].includes(b.status) && <button className="btn secondary" disabled={action.busy} onClick={() => { if (window.confirm("Hủy đơn này? Khoản cần hoàn sẽ được backend ghi nhận, chưa có hoàn tiền thật."))
-            mutate("cancel"); }}>Hủy đơn</button>}</div>
-    {rescheduleOpen && <form className="booking-policy-summary" onSubmit={e => {
-        e.preventDefault();
-        if (!rescheduleDate || !rescheduleTime) return;
-        const nextStart = sqlVietnamTime(vnTimestamp(`${rescheduleDate} ${rescheduleTime}:00`));
-        void action.run(async () => {
-            await apiRequest(`/api/bookings/${id}/reschedule`, { method: "POST", body: { start_time: nextStart } });
-            setRescheduleOpen(false);
-            booking.reload();
-        });
-    }}><h3>Đổi lịch đơn thuê</h3><p>Mỗi đơn được đổi lịch tối đa 1 lần, trước giờ bắt đầu ít nhất {b.change_hours ?? 24} giờ và giữ nguyên thời lượng.</p><label>Ngày mới<input type="date" required value={rescheduleDate} onChange={e => setRescheduleDate(e.target.value)}/></label><label>Giờ bắt đầu mới<input type="time" required value={rescheduleTime} onChange={e => setRescheduleTime(e.target.value)}/></label><div className="actions"><button className="btn" type="submit" disabled={action.busy}>{action.busy ? "Đang cập nhật…" : "Xác nhận đổi lịch"}</button><button className="btn secondary" type="button" disabled={action.busy} onClick={() => setRescheduleOpen(false)}>Đóng</button></div></form>}
-    </>}
-    {host && <><div className="actions">{(b.status === "pending" ? ["confirmed", "rejected"] : b.status === "confirmed" ? ["checked_in", "cancelled"] : b.status === "checked_in" ? ["completed"] : []).map(status => <button className="btn secondary" disabled={action.busy} key={status} onClick={() => {
-        if (status === "completed") { setOvertimeOpen(v => !v); return; }
-        if (!["cancelled", "rejected"].includes(status) || window.confirm("Từ chối/hủy đơn này?"))
-            mutate("status", { status }, "PATCH");
-    }}>{bookingLabels[status]}</button>)}</div>
-    {overtimeOpen && b.status === "checked_in" && <form className="booking-policy-summary" onSubmit={e => {
-        e.preventDefault();
-        void action.run(async () => {
-            await apiRequest(`/api/bookings/${id}/status`, { method: "PATCH", body: { status: "completed", overtime_minutes: overtimeMinutes } });
-            setOvertimeOpen(false);
-            booking.reload();
-        });
-    }}><h3>Hoàn thành đơn &amp; Ghi nhận quá giờ</h3><p>Đơn giá phụ thu của Studio: {money(b.overtime_per_30m ?? 0)} / 30 phút.</p><label>Số phút quá giờ (0–480)<input type="number" min={0} max={480} step={5} value={overtimeMinutes} onChange={e => setOvertimeMinutes(Math.max(0, Math.min(480, Number(e.target.value) || 0)))}/></label><p>Tạm tính: {overtimeBlocks} block × {money(b.overtime_per_30m ?? 0)} = <strong>{money(estimatedOvertimeFee)}</strong></p><div className="actions"><button className="btn" type="submit" disabled={action.busy}>{action.busy ? "Đang chốt…" : "Xác nhận hoàn thành"}</button><button className="btn secondary" type="button" disabled={action.busy} onClick={() => setOvertimeOpen(false)}>Đóng</button></div></form>}
-    </>}
-    {!host && !payment && b.status === "completed" && <section className="booking-review-form"><h2>Đánh giá lượt thuê</h2><ApiMessage loading={savedReview.loading} error={savedReview.error}/>{savedReview.data ? <p role="status">Bạn đã đánh giá lượt thuê này · {"★".repeat(savedReview.data.rating)}{"☆".repeat(5 - savedReview.data.rating)}</p> : !savedReview.loading && <form onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); void action.run(async () => { await apiRequest(`/api/bookings/${encodeURIComponent(id)}/review`, { method: "POST", body: { rating: Number(data.get("rating")), review_text: String(data.get("review_text") ?? "") } }); savedReview.reload(); }); }}><label>Điểm đánh giá<select name="rating" defaultValue="5">{[5, 4, 3, 2, 1].map(value => <option key={value} value={value}>{value} sao</option>)}</select></label><label>Chia sẻ trải nghiệm<textarea name="review_text" maxLength={1200} placeholder="Không gian, thiết bị và trải nghiệm làm việc tại studio…"/></label><button className="btn" disabled={action.busy}>Gửi đánh giá</button></form>}</section>}
-  </>}</section>;
+    const remainingDue = b ? Math.max(0, Number(b.total_amount) - paid) : 0;
+    return <section className="booking-detail-page">
+      <div className="booking-detail-topbar">
+        <div>
+          <p className="booking-eyebrow">{host ? "Quản lý đơn thuê" : "Thông tin đơn đặt"}</p>
+          <h1>{payment ? "Thanh toán sandbox" : "Chi tiết đơn thuê"}</h1>
+          {b && <p className="booking-detail-subtitle">{b.booking_code} · {b.room_name}{b.studio_name ? ` · ${b.studio_name}` : ""}</p>}
+        </div>
+        <button className="btn secondary" onClick={booking.reload}>Làm mới</button>
+      </div>
+      <ApiMessage loading={booking.loading} error={booking.error || action.error}/>
+      {b && <div className="booking-detail-grid">
+        <div className="booking-detail-main">
+          <div className="surface booking-detail-card">
+            <div className="booking-detail-badges">
+              <span className={`booking-status-pill ${b.status}`}>{bookingLabels[b.status] ?? b.status}</span>
+              <span className={`payment-badge ${paymentStatus}`}>Thanh toán: {paymentStatusLabels[paymentStatus] ?? paymentStatus}</span>
+            </div>
+            <p className="booking-status-explainer"><strong>{pendingMessage ?? bookingLabels[b.status] ?? b.status}</strong></p>
+            <dl className="booking-info-list">
+              <div><dt>Mã đơn</dt><dd>{b.booking_code}</dd></div>
+              <div><dt>Không gian</dt><dd>{b.room_name}</dd></div>
+              <div><dt>Thời gian thuê</dt><dd>{formatApiTime(b.start_time)} – {formatApiTime(b.end_time)}</dd></div>
+            </dl>
+            {b.status === "pending" && b.expires_at && <BookingExpiry expiresAt={b.expires_at} paid={paid > 0}/>}
+          </div>
+
+          <div className="surface booking-detail-card">
+            <h2>Giao dịch</h2>
+            {b.payments?.length ? <ul className="booking-tx-list">{b.payments.map(p => <li key={p.payment_id}>
+              <div>
+                <strong>{paymentTypeLabels[p.payment_type] ?? p.payment_type}</strong>
+                <span className={`booking-tx-status ${p.status}`}>{paymentTxStatusLabels[p.status] ?? p.status}</span>
+              </div>
+              <span className="booking-tx-amount">{money(p.amount)}</span>
+            </li>)}</ul> : <p className="booking-empty-note">Chưa có giao dịch.</p>}
+          </div>
+
+          {!host && rescheduleOpen && ["pending", "confirmed"].includes(b.status) && <form className="booking-policy-summary" onSubmit={e => {
+            e.preventDefault();
+            if (!rescheduleDate || !rescheduleTime) return;
+            const nextStart = sqlVietnamTime(vnTimestamp(`${rescheduleDate} ${rescheduleTime}:00`));
+            void action.run(async () => {
+              await apiRequest(`/api/bookings/${id}/reschedule`, { method: "POST", body: { start_time: nextStart } });
+              setRescheduleOpen(false);
+              booking.reload();
+            });
+          }}><h3>Đổi lịch đơn thuê</h3><p>Mỗi đơn được đổi lịch tối đa 1 lần, trước giờ bắt đầu ít nhất {b.change_hours ?? 24} giờ và giữ nguyên thời lượng.</p><div className="booking-field-grid"><label>Ngày mới<input type="date" required value={rescheduleDate} onChange={e => setRescheduleDate(e.target.value)}/></label><label>Giờ bắt đầu mới<input type="time" required value={rescheduleTime} onChange={e => setRescheduleTime(e.target.value)}/></label></div><div className="actions"><button className="btn" type="submit" disabled={action.busy}>{action.busy ? "Đang cập nhật…" : "Xác nhận đổi lịch"}</button><button className="btn secondary" type="button" disabled={action.busy} onClick={() => setRescheduleOpen(false)}>Đóng</button></div></form>}
+
+          {host && overtimeOpen && b.status === "checked_in" && <form className="booking-policy-summary" onSubmit={e => {
+            e.preventDefault();
+            void action.run(async () => {
+              await apiRequest(`/api/bookings/${id}/status`, { method: "PATCH", body: { status: "completed", overtime_minutes: overtimeMinutes } });
+              setOvertimeOpen(false);
+              booking.reload();
+            });
+          }}><h3>Hoàn thành đơn &amp; Ghi nhận quá giờ</h3><p>Đơn giá phụ thu của Studio: {money(b.overtime_per_30m ?? 0)} / 30 phút.</p><label>Số phút quá giờ (0–480)<input type="number" min={0} max={480} step={5} value={overtimeMinutes} onChange={e => setOvertimeMinutes(Math.max(0, Math.min(480, Number(e.target.value) || 0)))}/></label><p>Tạm tính: {overtimeBlocks} block × {money(b.overtime_per_30m ?? 0)} = <strong>{money(estimatedOvertimeFee)}</strong></p><div className="actions"><button className="btn" type="submit" disabled={action.busy}>{action.busy ? "Đang chốt…" : "Xác nhận hoàn thành"}</button><button className="btn secondary" type="button" disabled={action.busy} onClick={() => setOvertimeOpen(false)}>Đóng</button></div></form>}
+
+          {!host && !payment && b.status === "completed" && <section className="booking-review-form"><h2>Đánh giá lượt thuê</h2><ApiMessage loading={savedReview.loading} error={savedReview.error}/>{savedReview.data ? <p role="status">Bạn đã đánh giá lượt thuê này · {"★".repeat(savedReview.data.rating)}{"☆".repeat(5 - savedReview.data.rating)}</p> : !savedReview.loading && <form onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); void action.run(async () => { await apiRequest(`/api/bookings/${encodeURIComponent(id)}/review`, { method: "POST", body: { rating: Number(data.get("rating")), review_text: String(data.get("review_text") ?? "") } }); savedReview.reload(); }); }}><label>Điểm đánh giá<select name="rating" defaultValue="5">{[5, 4, 3, 2, 1].map(value => <option key={value} value={value}>{value} sao</option>)}</select></label><label>Chia sẻ trải nghiệm<textarea name="review_text" maxLength={1200} placeholder="Không gian, thiết bị và trải nghiệm làm việc tại studio…"/></label><button className="btn" disabled={action.busy}>Gửi đánh giá</button></form>}</section>}
+        </div>
+
+        <aside className="booking-detail-aside">
+          <div className="surface booking-quote booking-detail-summary">
+            <h2>Tóm tắt chi phí</h2>
+            <dl className="booking-cost-lines">
+              <div><dt>Phòng studio</dt><dd>{money(b.room_amount)}</dd></div>
+              {Number(b.equipment_amount) > 0 && <div><dt>Thiết bị đi kèm</dt><dd>{money(b.equipment_amount)}</dd></div>}
+              {(b.overtime_amount ?? 0) > 0 && <div><dt>Phụ thu quá giờ ({b.overtime_minutes ?? 0} phút)</dt><dd>{money(b.overtime_amount ?? 0)}</dd></div>}
+              <div><dt>Cọc tối thiểu</dt><dd>{money(b.deposit_amount)}</dd></div>
+              <div><dt>Đã ghi nhận</dt><dd>{money(paid)}</dd></div>
+              <div className="booking-total"><dt>Tổng</dt><dd>{money(b.total_amount)}</dd></div>
+              {remainingDue > 0 && paid > 0 && <div><dt>Còn lại cần thanh toán</dt><dd>{money(remainingDue)}</dd></div>}
+            </dl>
+            {!host && ["pending", "confirmed", "checked_in"].includes(b.status) && <div className="booking-summary-actions">
+              <p className="booking-sandbox-note">Thanh toán mô phỏng trên máy chủ, không chuyển tiền thật. Khoản cần hoàn mới chỉ được ghi nhận; chưa có hoàn tiền thật.</p>
+              <label className="checkbox-label"><input type="checkbox" checked={sandboxConsent} onChange={e => setSandboxConsent(e.target.checked)}/> Tôi hiểu đây là thanh toán sandbox.</label>
+              <div className="actions booking-summary-buttons">
+                {b.status === "pending" && paid === 0 && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => mutate("payments", { payment_type: "deposit", payment_method: "sandbox_qr" })}>Mô phỏng trả cọc</button>}
+                {["confirmed", "checked_in"].includes(b.status) && paid < Number(b.total_amount) && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => mutate("payments", { payment_type: "remaining", payment_method: "sandbox_qr" })}>Mô phỏng trả phần còn lại</button>}
+                {["pending", "confirmed"].includes(b.status) && (b.reschedule_count ?? 0) < 1 && <button className="btn secondary" disabled={action.busy} onClick={() => { if (!rescheduleDate) setRescheduleDate(sqlVietnamTime(new Date(Date.now() + 86400000)).slice(0, 10)); setRescheduleOpen(v => !v); }}>Đổi lịch</button>}
+                {["pending", "confirmed"].includes(b.status) && <button className="btn secondary" disabled={action.busy} onClick={() => { if (window.confirm("Hủy đơn này? Khoản cần hoàn sẽ được backend ghi nhận, chưa có hoàn tiền thật.")) mutate("cancel"); }}>Hủy đơn</button>}
+              </div>
+            </div>}
+            {host && <div className="booking-summary-actions">
+              <div className="actions booking-summary-buttons">
+                {(b.status === "pending" ? ["confirmed", "rejected"] : b.status === "confirmed" ? ["checked_in", "cancelled"] : b.status === "checked_in" ? ["completed"] : []).map(status => <button className="btn secondary" disabled={action.busy} key={status} onClick={() => {
+                  if (status === "completed") { setOvertimeOpen(v => !v); return; }
+                  if (!["cancelled", "rejected"].includes(status) || window.confirm("Từ chối/hủy đơn này?")) mutate("status", { status }, "PATCH");
+                }}>{bookingLabels[status]}</button>)}
+              </div>
+            </div>}
+          </div>
+        </aside>
+      </div>}
+    </section>;
 }
 
 function BookingExpiry({ expiresAt, paid }: { expiresAt: string; paid: boolean }) {

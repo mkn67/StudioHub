@@ -25,13 +25,13 @@ body .home-hero .hero-search label:focus-within > span:first-child { color: var(
 body .home-hero .hero-search:focus-within { border-color: var(--brand); }
 body:has(.home-hero) .home-hero .hero-search .btn,
 body .host-cta .btn,
-body .room-detail-page .room-booking-card .btn { transition: transform var(--motion-fast) var(--motion-ease-press), box-shadow var(--motion-fast) var(--motion-ease-press), background var(--motion-fast); border: 2px solid var(--ink); box-shadow: 4px 4px 0 var(--ink); }
+body .room-detail-page .room-booking-card .btn { transition: transform var(--motion-fast) var(--motion-ease-press), box-shadow var(--motion-fast) var(--motion-ease-press), background var(--motion-fast); }
 body:has(.home-hero) .home-hero .hero-search .btn:is(:hover, :focus-visible),
 body .host-cta .btn:is(:hover, :focus-visible),
-body .room-detail-page .room-booking-card .btn:is(:hover, :focus-visible) { transform: translate(1px, 1px); box-shadow: 3px 3px 0 var(--ink); }
+body .room-detail-page .room-booking-card .btn:is(:hover, :focus-visible) { transform: translateY(-1px); box-shadow: 0 10px 22px rgba(13, 116, 144, .24); }
 body:has(.home-hero) .home-hero .hero-search .btn:active,
 body .host-cta .btn:active,
-body .room-detail-page .room-booking-card .btn:active { transform: translate(4px, 4px); box-shadow: 0 0 0 var(--ink); }
+body .room-detail-page .room-booking-card .btn:active { transform: translateY(1px); box-shadow: 0 3px 8px rgba(13, 116, 144, .18); }
 .home-hero .hero-search .btn:hover > svg { transform: rotate(-8deg) scale(1.06); }
 .home-categories .section-head { position: relative; }
 .home-categories .section-head::after { content: ""; position: absolute; bottom: -2px; left: 0; width: 100%; height: 2px; background: var(--brand); transform: scaleX(var(--heading-rule-scale, 1)); transform-origin: left; }
@@ -51,7 +51,7 @@ body:has(.home-hero) .home-categories .home-category-card:is(:hover, :focus-visi
 body .room-detail-page .room-detail-heading,
 body .room-detail-page .api-gallery > *,
 body .room-detail-page .room-detail-layout > * { animation: none; }
-body .room-detail-page .room-booking-card:is(:hover, :focus-within) { transform: none; box-shadow: 5px 5px 0 var(--ink); }
+body .room-detail-page .room-booking-card:is(:hover, :focus-within) { transform: none; box-shadow: 0 10px 28px rgba(32, 50, 62, .09); }
 .room-detail-page .room-package-list li { transition: background var(--motion-fast); }
 .room-detail-page .room-package-list li:hover { background: #e7f5f9; }
 .room-detail-page .room-detail-anchor a[aria-current="location"] { color: var(--brand-text); }

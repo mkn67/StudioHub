@@ -189,6 +189,7 @@ class PaymentService
                 'amount'           => $amount,
                 'status'           => 'success',
                 'transaction_code' => $txCode,
+                'idempotency_key'  => "pmt-{$bookingId}-{$paymentType}-{$txCode}",
                 'paid_at'          => $paidAt,
             ], $this->pdo);
             $paymentStatus = in_array($paymentType, ['full', 'remaining'], true) ? 'paid' : 'deposit_paid';

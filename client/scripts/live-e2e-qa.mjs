@@ -21,7 +21,7 @@ async function loginViaUi(page, email, password) {
   await page.goto(`${BASE}/login`, { waitUntil: "networkidle" });
   await page.locator("#email").fill(email);
   await page.locator("#password").fill(password);
-  await page.locator('button[type="submit"]').click();
+  await page.locator('#main-content button[type="submit"]').click();
   await page.waitForURL(url => !url.pathname.startsWith("/login"), { timeout: 15000 });
 }
 
@@ -66,10 +66,21 @@ try {
   hostPage.on("pageerror", e => pageErrors.push(`host: ${e.message}`));
   await loginViaUi(hostPage, "host1@studio.local", "password123");
 
-  // Pick a unique future day (14..29 days out) so consecutive test runs never collide on room 1
-  const dayOffset = 14 + (Math.floor(Date.now() / 1000) % 14);
-  const initialDate = futureDateStr(dayOffset);
-  const rescheduleDate = futureDateStr(dayOffset + 1);
+  // Find 3 distinct future dates on room 1 with zero busy slots so repeat E2E runs never collide
+  const calStart = futureDateStr(2);
+  const calEnd = futureDateStr(60);
+  const calJson = await (await fetch(`${API_BASE}/api/rooms/1/calendar?from=${calStart}&to=${calEnd}`)).json();
+  assert.equal(calJson?.status, "success", `Calendar fetch failed: ${JSON.stringify(calJson)}`);
+  const busyDates = new Set(
+    (calJson?.data?.busy_slots ?? []).map(s => String(s.busy_start).slice(0, 10))
+  );
+  const freeDates = [];
+  for (let d = 5; d <= 58 && freeDates.length < 3; d++) {
+    const candidate = futureDateStr(d);
+    if (!busyDates.has(candidate)) freeDates.push(candidate);
+  }
+  assert.equal(freeDates.length, 3, "Expected at least 3 free dates on room 1");
+  const [initialDate, rescheduleDate, refundTestDate] = freeDates;
 
   await customerPage.goto(`${BASE}/rooms/1/book`, { waitUntil: "networkidle" });
   const quotePromise = customerPage.waitForResponse(
@@ -79,6 +90,12 @@ try {
   const timeInput = customerPage.locator('input[type="time"]');
   if (await timeInput.count()) await timeInput.fill("09:00");
   await quotePromise;
+
+  const phoneInput = customerPage.locator('input[name="customer_phone"]');
+  if (await phoneInput.count() && !(await phoneInput.inputValue())) {
+    await phoneInput.fill("0901234567");
+  }
+  await customerPage.getByLabel("Tôi đã kiểm tra thời gian, giá và nội quy Studio.").check();
 
   const createBtn = customerPage.getByRole("button", { name: "Tạo đơn giữ chỗ" });
   await expect(createBtn).toBeEnabled({ timeout: 10000 });
@@ -98,7 +115,7 @@ try {
   await customerPage.locator('.booking-policy-summary input[type="date"]').fill(rescheduleDate);
   await customerPage.locator('.booking-policy-summary input[type="time"]').fill("10:00");
   await customerPage.getByRole("button", { name: "Xác nhận đổi lịch" }).click();
-  await expect(customerPage.getByRole("button", { name: "Đổi lịch" })).toHaveCount(0, { timeout: 10000 });
+  await expect(customerPage.getByRole("button", { name: "Đổi lịch", exact: true })).toHaveCount(0, { timeout: 10000 });
 
   // Host checks NotificationBell, confirms, checks-in, completes after remaining payment
   await hostPage.goto(`${BASE}/host`, { waitUntil: "networkidle" });
@@ -139,7 +156,6 @@ try {
     body: JSON.stringify({ email: "customer@studio.local", password: "password123" }),
   });
   const custToken = (await custLoginRes.json()).data.token;
-  const refundTestDate = futureDateStr(dayOffset + 3);
   const bRes = await fetch(`${API_BASE}/api/bookings`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${custToken}` },
@@ -149,6 +165,9 @@ try {
       start_time: `${refundTestDate} 09:00:00`,
       end_time: `${refundTestDate} 11:00:00`,
       party_size: 2,
+      customer_name: "Demo Customer",
+      customer_phone: "0901234567",
+      customer_email: "customer@studio.local",
       note: "E2E [SIMULATE_REFUND_PENDING]",
     }),
   });
@@ -215,10 +234,10 @@ try {
 
   await resetPage.goto(`${BASE}/forgot-password`, { waitUntil: "networkidle" });
   await resetPage.locator("#reset-email").fill(disposableEmail);
-  await resetPage.locator('button[type="submit"]').click();
+  await resetPage.locator('#main-content button[type="submit"]').click();
   await expect(resetPage.locator("#reset-code")).toBeVisible({ timeout: 10000 });
   await resetPage.locator("#reset-password").fill("NewPassword123!");
-  await resetPage.locator('button[type="submit"]').click();
+  await resetPage.locator('#main-content button[type="submit"]').click();
   await expect(resetPage.getByRole("link", { name: "Đăng nhập bằng mật khẩu mới" })).toBeVisible({ timeout: 10000 });
   await loginViaUi(resetPage, disposableEmail, "NewPassword123!");
   await resetCtx.close();
