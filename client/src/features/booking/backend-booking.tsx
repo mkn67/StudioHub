@@ -56,19 +56,28 @@ function shiftMonth(month: string, amount: number) {
     return new Date(Date.UTC(year, monthNumber - 1 + amount, 1)).toISOString().slice(0, 7);
 }
 
-function suggestAvailableStarts(date: string, selectedTime: string, durationMinutes: number, busySlots: CalendarData["busy_slots"]) {
+function suggestAvailableStarts(
+    date: string,
+    selectedTime: string,
+    durationMinutes: number,
+    busySlots: CalendarData["busy_slots"],
+    policy?: { open_hour?: number; close_hour?: number; buffer_minutes?: number } | null
+) {
+    const openHour = policy?.open_hour ?? 8;
+    const closeHour = policy?.close_hour ?? 22;
+    const bufferMinutes = policy?.buffer_minutes ?? 30;
     const suggestions: { date: string; time: string; label: string }[] = [];
     const base = vnTimestamp(`${date} 00:00:00`);
     const selectedStart = vnTimestamp(`${date} ${selectedTime}:00`).getTime();
     for (let dayOffset = 0; dayOffset < 14 && suggestions.length < 4; dayOffset++) {
         const day = localSqlDate(new Date(base.getTime() + dayOffset * 86400000));
-        for (let hour = 8; hour <= 20 && suggestions.length < 4; hour++) {
+        for (let hour = openHour; hour < closeHour && suggestions.length < 4; hour++) {
             const time = `${String(hour).padStart(2, "0")}:00`;
             const start = vnTimestamp(`${day} ${time}:00`);
             const end = new Date(start.getTime() + durationMinutes * 60000);
-            const close = vnTimestamp(`${day} 22:00:00`);
+            const close = new Date(vnTimestamp(`${day} 00:00:00`).getTime() + closeHour * 3600000);
             if (start <= new Date() || start.getTime() < selectedStart || end > close) continue;
-            const busyEnd = new Date(end.getTime() + 30 * 60000);
+            const busyEnd = new Date(end.getTime() + bufferMinutes * 60000);
             const overlaps = busySlots.some(slot => vnTimestamp(slot.busy_start).getTime() < busyEnd.getTime() && vnTimestamp(slot.busy_end).getTime() > start.getTime());
             if (!overlaps && !(day === date && time === selectedTime)) suggestions.push({ date: day, time, label: `${day} · ${time}` });
         }
@@ -315,7 +324,7 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                             const to = localSqlDate(new Date(vnTimestamp(`${from} 00:00:00`).getTime() + 13 * 86400000));
                             const calendar = await apiRequest<CalendarData>(`/api/rooms/${encodeURIComponent(id)}/calendar?from=${from}&to=${to}`);
                             const durationMinutes = rate ? Number(rate.unit_minutes) * units : 0;
-                            const next = suggestAvailableStarts(from, values.time, durationMinutes, calendar.busy_slots);
+                            const next = suggestAvailableStarts(from, values.time, durationMinutes, calendar.busy_slots, r.policy);
                             if (active) setSuggestions(next);
                         } catch { /* Suggestions are optional; the customer can still choose another time manually. */ }
                     }
@@ -442,7 +451,7 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                                 aria-pressed={values.date === date}
                                 aria-label={`${date}${calendar.loading ? ", đang tải lịch" : calendar.error ? ", chưa xác định được lịch" : busyDates.has(date) ? ", có lịch bận" : ", chưa thấy lịch bận"}`}
                                 title={busyDates.has(date) ? "Có lịch bận trong ngày; vẫn có thể còn khung giờ khác" : "Chưa thấy lịch bận trong ngày; xác nhận lại khi chọn giờ"}
-                                disabled={date < defaultDate}
+                                disabled={date < today}
                                 onClick={() => change("date", date)}
                             ><span>{Number(date.slice(-2))}</span>{busyDates.has(date) && <i aria-hidden="true"/>}{date === today && <small>Hôm nay</small>}</button> : <span className="booking-calendar-empty" key={`empty-${index}`} aria-hidden="true"/>)}
                         </div>
@@ -450,7 +459,7 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                     </section>
                     <div className="booking-field-grid">
                         <label>Ngày bắt đầu <small>Giờ Việt Nam</small>
-                            <input required type="date" min={defaultDate} value={values.date} onChange={event => change("date", event.target.value)}/>
+                            <input required type="date" min={today} value={values.date} onChange={event => change("date", event.target.value)}/>
                         </label>
                         <label>Giờ bắt đầu
                             <input required type="time" value={values.time} onChange={event => change("time", event.target.value)}/>
@@ -552,7 +561,7 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                         {currentQuote.pricing.equipments?.map((item, index) =>
                             <div key={`${item.equipment_id}-${index}`}><dt>{item.name} · {item.quantity} × {item.pricing_unit === "hour" ? `${item.equipment_hours ?? 0} giờ` : "1 buổi"}</dt><dd>{money(item.subtotal)}</dd></div>
                         )}
-                        <div><dt>Thiết bị thuê thêm</dt><dd>{money(currentQuote.pricing.equipment_amount)}</dd></div>
+                        {(currentQuote.pricing.equipments?.length ?? 0) > 1 && <div><dt>Thiết bị thuê thêm</dt><dd>{money(currentQuote.pricing.equipment_amount)}</dd></div>}
                         {(currentQuote.pricing.discount_amount ?? 0) > 0 && (
                             <div><dt>Ưu đãi áp dụng ({currentQuote.pricing.discount_label || currentQuote.pricing.discount_type})</dt><dd>-{money(currentQuote.pricing.discount_amount ?? 0)}</dd></div>
                         )}
@@ -826,18 +835,20 @@ export function BackendBookingDetail({ id, host = false, payment = false, paymen
               <div className="booking-total"><dt>Tổng</dt><dd>{money(b.total_amount)}</dd></div>
               {remainingDue > 0 && paid > 0 && <div><dt>Còn lại cần thanh toán</dt><dd>{money(remainingDue)}</dd></div>}
             </dl>
-            {!host && ["pending", "confirmed", "checked_in"].includes(b.status) && <div className="booking-summary-actions">
-              <p className="booking-sandbox-note">Thanh toán mô phỏng trên máy chủ, không chuyển tiền thật. Khoản hoàn nếu đủ điều kiện sẽ được ghi nhận vào sổ cái sandbox.</p>
-              {b.status === "pending" && paid === 0 && <div className="actions" style={{ marginBottom: "0.5rem" }}>
-                <label className="checkbox-label"><input type="radio" name="initialPlan" checked={initialPlan === "deposit"} onChange={() => setInitialPlan("deposit")}/> Trả cọc ({money(b.deposit_amount)})</label>
-                <label className="checkbox-label"><input type="radio" name="initialPlan" checked={initialPlan === "full"} onChange={() => setInitialPlan("full")}/> Trả toàn bộ ({money(b.total_amount)})</label>
-              </div>}
-              <label className="checkbox-label"><input type="checkbox" checked={sandboxConsent} onChange={e => setSandboxConsent(e.target.checked)}/> Tôi hiểu đây là thanh toán sandbox.</label>
+            {!host && (["pending", "confirmed", "checked_in"].includes(b.status) || (b.status === "completed" && remainingDue > 0)) && <div className="booking-summary-actions">
+              {((b.status === "pending" && paid === 0) || (["confirmed", "checked_in", "completed"].includes(b.status) && remainingDue > 0)) && <>
+                <p className="booking-sandbox-note">Thanh toán mô phỏng trên máy chủ, không chuyển tiền thật. Khoản hoàn nếu đủ điều kiện sẽ được ghi nhận vào sổ cái sandbox.</p>
+                {b.status === "pending" && paid === 0 && <div className="actions" style={{ marginBottom: "0.5rem" }}>
+                  <label className="checkbox-label"><input type="radio" name="initialPlan" checked={initialPlan === "deposit"} onChange={() => setInitialPlan("deposit")}/> Trả cọc ({money(b.deposit_amount)})</label>
+                  <label className="checkbox-label"><input type="radio" name="initialPlan" checked={initialPlan === "full"} onChange={() => setInitialPlan("full")}/> Trả toàn bộ ({money(b.total_amount)})</label>
+                </div>}
+                <label className="checkbox-label"><input type="checkbox" checked={sandboxConsent} onChange={e => setSandboxConsent(e.target.checked)}/> Tôi hiểu đây là thanh toán sandbox.</label>
+              </>}
               <div className="actions booking-summary-buttons">
                 {b.status === "pending" && paid === 0 && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => triggerSandboxPayment(initialPlan)}>{action.busy ? "Đang xử lý…" : initialPlan === "full" ? "Mô phỏng thanh toán đủ" : "Mô phỏng trả cọc"}</button>}
-                {["confirmed", "checked_in"].includes(b.status) && remainingDue > 0 && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => triggerSandboxPayment("remaining")}>{action.busy ? "Đang xử lý…" : `Mô phỏng trả phần còn lại (${money(remainingDue)})`}</button>}
+                {["confirmed", "checked_in", "completed"].includes(b.status) && remainingDue > 0 && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => triggerSandboxPayment("remaining")}>{action.busy ? "Đang xử lý…" : b.status === "completed" ? `Mô phỏng trả phần quá giờ (${money(remainingDue)})` : `Mô phỏng trả phần còn lại (${money(remainingDue)})`}</button>}
                 {["pending", "confirmed"].includes(b.status) && (b.reschedule_count ?? 0) < 1 && <button className="btn secondary" disabled={action.busy} onClick={() => { if (!rescheduleDate) setRescheduleDate(sqlVietnamTime(new Date(Date.now() + 86400000)).slice(0, 10)); setRescheduleOpen(v => !v); }}>Đổi lịch</button>}
-                {["pending", "confirmed"].includes(b.status) && <button className="btn secondary" disabled={action.busy} onClick={() => { if (window.confirm("Hủy đơn này? Nếu đủ điều kiện hoàn theo chính sách, khoản hoàn mô phỏng sẽ được ghi nhận ngay.")) mutate("cancel"); }}>Hủy đơn</button>}
+                {["pending", "confirmed"].includes(b.status) && <button className="btn secondary" disabled={action.busy} onClick={() => { if (window.confirm("Hủy đơn này? Nếu đủ điều kiện hoàn theo chính sách (bao gồm các mốc hoàn tiền bậc thang nếu có), khoản hoàn mô phỏng sẽ được ghi nhận ngay; nếu quá mốc hoàn tiền, tiền cọc sẽ không được hoàn.")) mutate("cancel"); }}>Hủy đơn</button>}
               </div>
             </div>}
             {host && <div className="booking-summary-actions">

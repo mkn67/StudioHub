@@ -171,7 +171,7 @@ $router->delete('/api/equipments/{id:\d+}', [EquipmentController::class, 'delete
 
 // --- Phase 6: Booking Engine Routes ---
 $router->post('/api/bookings/check-availability', [BookingController::class, 'checkAvailability'], [new RateLimitMiddleware('availability')]);
-$router->post('/api/bookings', [BookingController::class, 'create'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
+$router->post('/api/bookings', [BookingController::class, 'create'], [new RateLimitMiddleware('booking_create'), new AuthMiddleware(), new RoleMiddleware('customer')]);
 
 // --- Phase 7: Booking Lifecycle & Payments Routes ---
 $router->get('/api/bookings', [BookingController::class, 'index'], [new AuthMiddleware()]);

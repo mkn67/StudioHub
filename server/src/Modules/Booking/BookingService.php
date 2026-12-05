@@ -109,12 +109,13 @@ class BookingService
                 $this->pdo->exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
                 $this->pdo->beginTransaction();
 
+                // Serialize same-user idempotency & pending-hold cap checks so concurrent requests
+                // cannot bypass either guard before either insert commits.
+                $userLock = $this->pdo->prepare('SELECT user_id FROM users WHERE user_id=? FOR UPDATE');
+                $userLock->execute([(int) $authUser['user_id']]);
+
                 $requestHash = null;
                 if ($idempotencyKey !== null) {
-                    // Serialize same-user idempotency checks so two concurrent retries
-                    // cannot both pass the lookup before either insert commits.
-                    $userLock = $this->pdo->prepare('SELECT user_id FROM users WHERE user_id=? FOR UPDATE');
-                    $userLock->execute([(int) $authUser['user_id']]);
                     $canonical = $request;
                     $sort = static function (&$value) use (&$sort): void {
                         if (!is_array($value)) return;
@@ -139,6 +140,21 @@ class BookingService
                     }
                 }
 
+                $maxPendingRaw = $_ENV['MAX_ACTIVE_PENDING_BOOKINGS'] ?? getenv('MAX_ACTIVE_PENDING_BOOKINGS');
+                $maxPendingParsed = filter_var($maxPendingRaw, FILTER_VALIDATE_INT);
+                $holdCap = ($maxPendingParsed !== false && $maxPendingParsed > 0) ? (int) $maxPendingParsed : 3;
+                $holdCountStmt = $this->pdo->prepare(
+                    "SELECT COUNT(*) FROM bookings WHERE customer_id = ? AND status = 'pending' AND expires_at > NOW() AND payment_status IN ('unpaid', 'pending', 'failed')"
+                );
+                $holdCountStmt->execute([(int) $authUser['user_id']]);
+                if ((int) $holdCountStmt->fetchColumn() >= $holdCap) {
+                    throw new ApiException(
+                        429,
+                        'too_many_pending_bookings',
+                        "Bạn đang có tối đa {$holdCap} đơn giữ chỗ chưa thanh toán. Vui lòng thanh toán hoặc hủy bớt đơn trước khi đặt thêm."
+                    );
+                }
+
                 if ($draftId !== '') {
                     $draftRepo = new BookingDraftRepository($this->pdo);
                     $lockedDraft = $draftRepo->findAndLockById($draftId, $this->pdo);
@@ -152,6 +168,7 @@ class BookingService
                         throw new ApiException(409, 'draft_already_converted', 'Bản nháp đặt phòng này đã được chuyển thành đơn đặt phòng trước đó');
                     }
                     if ($lockedDraft['status'] !== 'active' || strtotime((string) $lockedDraft['expires_at']) <= time()) {
+                        $this->pdo->rollBack();
                         $draftRepo->markExpired($draftId, $this->pdo);
                         throw new ApiException(410, 'draft_expired', 'Bản nháp đặt phòng đã hết hạn; vui lòng kiểm tra lại lịch trống và tạo mới.');
                     }
@@ -607,6 +624,9 @@ class BookingService
                 $overtimeAmount = $blocks * $overtimePer30m;
                 $otUpdate = $this->pdo->prepare('UPDATE bookings SET overtime_minutes = ?, overtime_amount = ?, total_amount = total_amount + ?, updated_at = NOW() WHERE booking_id = ?');
                 $otUpdate->execute([$overtimeMinutes, $overtimeAmount, $overtimeAmount, $bookingId]);
+                if ($overtimeAmount > 0) {
+                    $this->syncBookingPaymentStatus($bookingId, (int) round((float) $booking['total_amount']) + $overtimeAmount, $this->pdo);
+                }
             }
 
             $refundTotal = 0;
@@ -773,11 +793,24 @@ class BookingService
             $policy = is_string($booking['policy_snapshot'] ?? null)
                 ? (json_decode((string) $booking['policy_snapshot'], true) ?: [])
                 : (is_array($booking['policy_snapshot'] ?? null) ? $booking['policy_snapshot'] : []);
-            if ($paidTotal > 0 && isset($policy['cancel_hours'])) {
-                $hoursUntilStart = (strtotime((string) $booking['start_time']) - time()) / 3600;
-                if ($hoursUntilStart < (int) $policy['cancel_hours']) {
-                    throw new ApiException(409, 'cancellation_deadline_passed', 'Đã quá hạn hủy theo chính sách của Studio');
+            $hoursUntilStart = (strtotime((string) $booking['start_time']) - time()) / 3600;
+            if ($hoursUntilStart <= 0) {
+                throw new ApiException(409, 'cancellation_deadline_passed', 'Đã qua giờ bắt đầu thuê, không thể tự hủy đơn');
+            }
+            $tiers = is_array($policy['refund_tiers'] ?? null) ? $policy['refund_tiers'] : [];
+            $minTierHours = null;
+            foreach ($tiers as $tier) {
+                if (is_array($tier) && isset($tier['hours']) && is_numeric($tier['hours'])) {
+                    $tierHours = (float) $tier['hours'];
+                    $minTierHours = $minTierHours === null ? $tierHours : min($minTierHours, $tierHours);
                 }
+            }
+            $effectiveDeadlineHours = isset($policy['cancel_hours']) ? (float) $policy['cancel_hours'] : 24.0;
+            if ($minTierHours !== null) {
+                $effectiveDeadlineHours = min($effectiveDeadlineHours, $minTierHours);
+            }
+            if ($paidTotal > 0 && $hoursUntilStart < $effectiveDeadlineHours) {
+                throw new ApiException(409, 'cancellation_deadline_passed', 'Đã quá hạn hủy theo chính sách của Studio');
             }
 
             $this->bookingRepo->updateBookingStatus($bookingId, 'cancelled', null, null, $this->pdo);

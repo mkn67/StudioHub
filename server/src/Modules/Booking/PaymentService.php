@@ -171,35 +171,36 @@ class PaymentService
                     }
                     $amount = (int) round((float) $booking['total_amount']);
                 } elseif ($paymentType === 'remaining') {
-                    if (!in_array($booking['status'], [BookingStateMachine::STATUS_CONFIRMED, BookingStateMachine::STATUS_CHECKED_IN], true)) {
+                    if (!in_array($booking['status'], [
+                        BookingStateMachine::STATUS_CONFIRMED,
+                        BookingStateMachine::STATUS_CHECKED_IN,
+                        BookingStateMachine::STATUS_COMPLETED,
+                    ], true)) {
                         throw new ApiException(
                             400,
                             'invalid_booking_status',
-                            'Chỉ có thể thanh toán phần còn lại khi đơn đã được xác nhận (confirmed) hoặc đã check-in'
+                            'Chỉ có thể thanh toán phần còn lại khi đơn đã xác nhận, đang sử dụng hoặc còn phụ thu sau hoàn thành'
                         );
                     }
 
-                    $hasDeposit = false;
-                    $hasRemainingOrFull = false;
+                    $hasInitialPayment = false;
+                    $paidTotal = 0;
                     foreach ($existingPayments as $p) {
-                        if ($p['payment_type'] === 'deposit') {
-                            $hasDeposit = true;
+                        if (in_array($p['payment_type'], ['deposit', 'full'], true)) {
+                            $hasInitialPayment = true;
                         }
-                        if (in_array($p['payment_type'], ['remaining', 'full'], true)) {
-                            $hasRemainingOrFull = true;
-                        }
+                        $paidTotal += (int) round((float) $p['amount']);
                     }
 
-                    if (!$hasDeposit) {
+                    if (!$hasInitialPayment) {
                         throw new ApiException(400, 'deposit_required', 'Đơn đặt phòng chưa thanh toán tiền cọc');
-                    }
-                    if ($hasRemainingOrFull) {
-                        throw new ApiException(409, 'payment_duplicate', 'Phần tiền còn lại của đơn đặt phòng đã được thanh toán trước đó');
                     }
 
                     $totalAmount = (int) round((float) $booking['total_amount']);
-                    $depositAmount = (int) round((float) $booking['deposit_amount']);
-                    $amount = max(0, $totalAmount - $depositAmount);
+                    $amount = max(0, $totalAmount - $paidTotal);
+                    if ($amount <= 0) {
+                        throw new ApiException(409, 'payment_duplicate', 'Phần tiền còn lại của đơn đặt phòng đã được thanh toán trước đó');
+                    }
                 }
 
                 foreach (['amount', 'expected_amount'] as $amountKey) {
@@ -283,6 +284,16 @@ class PaymentService
                         (int) $authUser['user_id'],
                         $this->pdo
                     );
+                    if ($booking['status'] === BookingStateMachine::STATUS_COMPLETED) {
+                        $this->hostFinanceService->settleAdditionalCompletedPayment(
+                            (int) $booking['host_id'],
+                            (int) $booking['studio_id'],
+                            $bookingId,
+                            $paymentId,
+                            (int) $authUser['user_id'],
+                            $this->pdo
+                        );
+                    }
                 }
 
                 $paymentStatus = $this->bookingService->syncBookingPaymentStatus(
@@ -565,6 +576,16 @@ class PaymentService
 
                 $paymentStatus = $this->bookingService->syncBookingPaymentStatus($bookingId, (int) round((float) $booking['total_amount']), $this->pdo);
                 $booking['payment_status'] = $paymentStatus;
+                if ($booking['status'] === BookingStateMachine::STATUS_COMPLETED) {
+                    $this->hostFinanceService->settleAdditionalCompletedPayment(
+                        (int) $booking['host_id'],
+                        (int) $booking['studio_id'],
+                        $bookingId,
+                        $paymentId,
+                        null,
+                        $this->pdo
+                    );
+                }
 
                 $this->bookingRepo->insertAuditLog(
                     null,
@@ -675,6 +696,13 @@ class PaymentService
 
     private function assertSandboxEnabled(): void
     {
+        $flag = $_ENV['PAYMENT_SANDBOX_ENABLED'] ?? getenv('PAYMENT_SANDBOX_ENABLED');
+        if (is_string($flag) && trim($flag) !== '') {
+            if (in_array(strtolower(trim($flag)), ['1', 'true', 'yes', 'on'], true)) {
+                return;
+            }
+            throw new ApiException(503, 'payment_gateway_unavailable', 'Cổng thanh toán thực chưa được kích hoạt trên môi trường này');
+        }
         $env = $_ENV['APP_ENV'] ?? getenv('APP_ENV') ?: 'dev';
         if (!in_array($env, ['dev', 'test', 'local'], true)) {
             throw new ApiException(503, 'payment_gateway_unavailable', 'Cổng thanh toán thực chưa được kích hoạt trên môi trường này');
@@ -684,7 +712,11 @@ class PaymentService
     private function verifyOptionalWebhookSignature(array $payload, ?string $signatureHeader): void
     {
         $secret = $_ENV['PAYMENT_WEBHOOK_SECRET'] ?? getenv('PAYMENT_WEBHOOK_SECRET') ?: '';
+        $env = $_ENV['APP_ENV'] ?? getenv('APP_ENV') ?: 'dev';
         if ($secret === '') {
+            if ($env === 'production') {
+                throw new ApiException(503, 'webhook_not_configured', 'PAYMENT_WEBHOOK_SECRET chưa được cấu hình cho callback thanh toán');
+            }
             return;
         }
         $expected = hash_hmac('sha256', json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $secret);

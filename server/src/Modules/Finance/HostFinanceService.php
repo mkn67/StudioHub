@@ -91,6 +91,25 @@ class HostFinanceService
         );
     }
 
+    public function settleAdditionalCompletedPayment(
+        int $hostId,
+        int $studioId,
+        int $bookingId,
+        int $paymentId,
+        ?int $actorId,
+        PDO $pdo
+    ): ?array {
+        return $this->settleBookingPending(
+            $hostId,
+            $studioId,
+            $bookingId,
+            "fin-settle-payment-{$paymentId}",
+            'Quyết toán khoản thanh toán bổ sung (phụ thu quá giờ) sang số dư khả dụng',
+            $actorId,
+            $pdo
+        );
+    }
+
     public function settleForfeitedCancellation(
         int $hostId,
         int $studioId,
