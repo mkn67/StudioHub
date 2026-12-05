@@ -107,8 +107,9 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
     }
     const envelope = payload as Record<string, unknown>;
     const errors = Array.isArray(envelope.errors) ? envelope.errors : [];
-    accountLocked = envelope.error_code === "account_locked" || envelope.code === "account_locked" || errors.some(error =>
-      Boolean(error && typeof error === "object" && (error as Record<string, unknown>).code === "account_locked"),
+    const accountBlockedCodes = new Set(["account_locked", "account_deactivated"]);
+    accountLocked = accountBlockedCodes.has(String(envelope.error_code ?? "")) || accountBlockedCodes.has(String(envelope.code ?? "")) || errors.some(error =>
+      Boolean(error && typeof error === "object" && accountBlockedCodes.has(String((error as Record<string, unknown>).code ?? ""))),
     );
     const data = envelope.data && typeof envelope.data === "object" && !Array.isArray(envelope.data) ? envelope.data as Record<string, unknown> : undefined;
     if (["auth/login", "auth/register"].includes(endpoint) && result.ok) {

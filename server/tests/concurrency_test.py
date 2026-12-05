@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
 """
-Phase 6 Concurrency Test Suite (T1, T2, T15)
-Uses threading.Barrier to fire concurrent HTTP requests simultaneously.
+Phase 6 Concurrency Test Suite (T1, T2, T15, T16)
+Uses threading.Barrier to fire concurrent HTTP requests simultaneously against
+dynamically discovered catalog fixtures and Asia/Ho_Chi_Minh future windows.
 """
 
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE_URL = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000"
+HCM_TZ = timezone(timedelta(hours=7))
+
+
+def api_get(path):
+    url = f"{BASE_URL}{path}"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 def login(email, password):
@@ -23,6 +34,119 @@ def login(email, password):
     with urllib.request.urlopen(req) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         return data["data"]["token"]
+
+
+def extract_items(envelope):
+    data = envelope.get("data")
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("items", "equipments", "rates", "bookings"):
+            if isinstance(data.get(key), list):
+                return data[key]
+    return []
+
+
+def discover_catalog():
+    rooms_res = api_get("/api/rooms?limit=50")
+    rooms = extract_items(rooms_res)
+    enriched = []
+    by_studio = {}
+
+    for room in rooms:
+        if room.get("status", "active") != "active":
+            continue
+        room_id = int(room["room_id"])
+        studio_id = int(room["studio_id"])
+        rates = extract_items(api_get(f"/api/rooms/{room_id}/rates"))
+        hour_rate = next(
+            (
+                r
+                for r in rates
+                if r.get("status", "active") == "active"
+                and r.get("rate_unit") == "hour"
+                and int(r.get("minimum_units") or 1) <= 2
+                and (r.get("maximum_units") is None or int(r["maximum_units"]) >= 3)
+            ),
+            None,
+        )
+        if not hour_rate:
+            continue
+        entry = {
+            "room_id": room_id,
+            "studio_id": studio_id,
+            "rate_id": int(hour_rate["rate_id"]),
+        }
+        enriched.append(entry)
+        by_studio.setdefault(studio_id, []).append(entry)
+
+    if not enriched:
+        raise RuntimeError("No active hourly rooms found in catalog")
+
+    shared_eq_pair = None
+    for studio_id, studio_rooms in by_studio.items():
+        if len(studio_rooms) < 2:
+            continue
+        eqs = extract_items(api_get(f"/api/equipments?studio_id={studio_id}"))
+        target_eq = next(
+            (
+                eq
+                for eq in eqs
+                if eq.get("status", "active") == "active"
+                and int(eq.get("total_quantity") or 0) >= 2
+            ),
+            None,
+        )
+        if target_eq:
+            shared_eq_pair = (studio_rooms[0], studio_rooms[1], target_eq)
+            break
+
+    if not shared_eq_pair:
+        raise RuntimeError(
+            "Could not find a studio with >=2 hourly rooms and active equipment (total_quantity >= 2)"
+        )
+
+    return {
+        "rooms": enriched,
+        "shared_eq_pair": shared_eq_pair,
+    }
+
+
+def is_window_free(room_id, start_str, end_str):
+    day = start_str[:10]
+    from_q = urllib.parse.quote(day)
+    to_q = urllib.parse.quote(day)
+    cal_res = api_get(f"/api/rooms/{room_id}/calendar?from={from_q}&to={to_q}")
+    cal_data = cal_res.get("data")
+    busy_slots = cal_data if isinstance(cal_data, list) else (cal_data.get("busy_slots") or cal_data.get("items") or []) if isinstance(cal_data, dict) else []
+
+    fmt = "%Y-%m-%d %H:%M:%S"
+    req_start = datetime.strptime(start_str, fmt)
+    req_end_buf = datetime.strptime(end_str, fmt) + timedelta(minutes=30)
+
+    for slot in busy_slots:
+        s_raw = slot.get("busy_start") or slot.get("start_time") or slot.get("start")
+        e_raw = slot.get("busy_end") or slot.get("busy_until") or slot.get("end_time") or slot.get("end")
+        if not s_raw or not e_raw:
+            continue
+        s_dt = datetime.strptime(s_raw[:19], fmt)
+        e_dt = datetime.strptime(e_raw[:19], fmt)
+        if "busy_end" not in slot and "busy_until" not in slot:
+            e_dt = e_dt + timedelta(minutes=30)
+        if s_dt < req_end_buf and e_dt > req_start:
+            return False
+    return True
+
+
+def find_free_day(room_ids, min_days_ahead=300, start_hour=9, end_hour=12):
+    base = datetime.now(HCM_TZ) + timedelta(days=min_days_ahead)
+    for offset in range(365):
+        day = (base + timedelta(days=offset)).strftime("%Y-%m-%d")
+        s_str = f"{day} {start_hour:02d}:00:00"
+        e_str = f"{day} {end_hour:02d}:00:00"
+        if all(is_window_free(rid, s_str, e_str) for rid in room_ids):
+            return day
+    raise RuntimeError("Could not find free future day for concurrency tests")
 
 
 def send_booking_request(token, payload):
@@ -68,16 +192,17 @@ def send_payment_request(token, booking_id):
         return {"code": 500, "error": str(e)}
 
 
-def test_t1_concurrent_room_booking(token):
+def test_t1_concurrent_room_booking(token, primary_room):
     print("\n--- Testing T1: 2 Concurrent Booking Requests for Same Room & Time ---")
+    day = find_free_day([primary_room["room_id"]], min_days_ahead=310, start_hour=9, end_hour=12)
     barrier = threading.Barrier(2)
     results = [None, None]
 
     payload = {
-        "room_id": 1,
-        "rate_id": 1,
-        "start_time": "2027-01-10 09:00:00",
-        "end_time": "2027-01-10 12:00:00",
+        "room_id": primary_room["room_id"],
+        "rate_id": primary_room["rate_id"],
+        "start_time": f"{day} 09:00:00",
+        "end_time": f"{day} 12:00:00",
         "party_size": 2,
     }
 
@@ -113,31 +238,33 @@ def test_t1_concurrent_room_booking(token):
     if ok:
         print("  [PASS] T1: Exactly 1 request succeeded (201), the other received 409 room_occupied")
         return True
-    else:
-        print(f"  [FAIL] T1: Expected [201, 409 room_occupied], got {codes} with error codes {error_codes}")
-        return False
+    print(f"  [FAIL] T1: Expected [201, 409 room_occupied], got {codes} with error codes {error_codes}")
+    return False
 
 
-def test_t2_concurrent_equipment_stock(token):
-    print("\n--- Testing T2: 2 Concurrent Requests Competing for Stock = 2 Across 2 Rooms ---")
+def test_t2_concurrent_equipment_stock(token, shared_eq_pair):
+    room1, room2, eq = shared_eq_pair
+    eq_id = int(eq["equipment_id"])
+    eq_qty = int(eq["total_quantity"])
+    print(f"\n--- Testing T2: 2 Concurrent Requests Competing for Stock = {eq_qty} (eq {eq_id}) Across Rooms {room1['room_id']} & {room2['room_id']} ---")
+
+    day = find_free_day([room1["room_id"], room2["room_id"]], min_days_ahead=320, start_hour=9, end_hour=12)
     barrier = threading.Barrier(2)
     results = [None, None]
 
-    # Equipment 4 ('Ghế Sofa Da Chesterfield Vintage') in Studio 1 has total_quantity = 2.
-    # Room 1 and Room 2 both belong to Studio 1.
     payload1 = {
-        "room_id": 1,
-        "rate_id": 1,
-        "start_time": "2027-01-11 09:00:00",
-        "end_time": "2027-01-11 12:00:00",
-        "equipments": [{"equipment_id": 4, "quantity": 2}],
+        "room_id": room1["room_id"],
+        "rate_id": room1["rate_id"],
+        "start_time": f"{day} 09:00:00",
+        "end_time": f"{day} 12:00:00",
+        "equipments": [{"equipment_id": eq_id, "quantity": eq_qty}],
     }
     payload2 = {
-        "room_id": 2,
-        "rate_id": 6,
-        "start_time": "2027-01-11 09:00:00",
-        "end_time": "2027-01-11 12:00:00",
-        "equipments": [{"equipment_id": 4, "quantity": 2}],
+        "room_id": room2["room_id"],
+        "rate_id": room2["rate_id"],
+        "start_time": f"{day} 09:00:00",
+        "end_time": f"{day} 12:00:00",
+        "equipments": [{"equipment_id": eq_id, "quantity": eq_qty}],
     }
 
     def worker(idx, payload):
@@ -152,7 +279,7 @@ def test_t2_concurrent_equipment_stock(token):
     t2.join()
 
     codes = [r["code"] for r in results]
-    print(f"  Results: Room 1 -> {results[0]['code']}, Room 2 -> {results[1]['code']}")
+    print(f"  Results: Room {room1['room_id']} -> {results[0]['code']}, Room {room2['room_id']} -> {results[1]['code']}")
 
     success_count = codes.count(201)
     conflict_count = codes.count(409)
@@ -172,29 +299,32 @@ def test_t2_concurrent_equipment_stock(token):
     if ok:
         print("  [PASS] T2: Exactly 1 request succeeded (201), the other received 409 equipment_insufficient")
         return True
-    else:
-        print(f"  [FAIL] T2: Expected [201, 409 equipment_insufficient], got {codes} with errors {error_codes}")
-        return False
+    print(f"  [FAIL] T2: Expected [201, 409 equipment_insufficient], got {codes} with errors {error_codes}, results={results}")
+    return False
 
 
-def test_t15_concurrent_distinct_bookings(token):
+def test_t15_concurrent_distinct_bookings(token, rooms):
     print("\n--- Testing T15: >= 10 Concurrent Booking Requests Across Different Slots/Rooms ---")
     n = 12
+    pool = rooms[:4] if len(rooms) >= 4 else rooms
     barrier = threading.Barrier(n)
     results = [None] * n
 
-    # Generate 12 distinct non-overlapping booking requests
-    # 3 on room 1, 3 on room 2, 3 on room 4, 3 on room 5 on distinct days in 2027
+    base_day_idx = 340
     payloads = []
+    used_days = set()
     for i in range(n):
-        day = 1 + i
-        room_id = [1, 2, 4, 5][i % 4]
-        rate_id = [1, 6, 9, 13][i % 4]
+        room = pool[i % len(pool)]
+        day = find_free_day([room["room_id"]], min_days_ahead=base_day_idx + i * 2, start_hour=9, end_hour=11)
+        while (room["room_id"], day) in used_days:
+            base_day_idx += 2
+            day = find_free_day([room["room_id"]], min_days_ahead=base_day_idx + i * 2, start_hour=9, end_hour=11)
+        used_days.add((room["room_id"], day))
         payloads.append({
-            "room_id": room_id,
-            "rate_id": rate_id,
-            "start_time": f"2027-02-{day:02d} 09:00:00",
-            "end_time": f"2027-02-{day:02d} 11:00:00",
+            "room_id": room["room_id"],
+            "rate_id": room["rate_id"],
+            "start_time": f"{day} 09:00:00",
+            "end_time": f"{day} 11:00:00",
             "party_size": 2,
         })
 
@@ -212,10 +342,10 @@ def test_t15_concurrent_distinct_bookings(token):
     print(f"  Received status codes: {codes}")
 
     all_201 = all(c == 201 for c in codes)
-    booking_codes = []
-    for r in results:
-        bcode = r.get("body", {}).get("data", {}).get("booking_code", "")
-        booking_codes.append(bcode)
+    booking_codes = [
+        r.get("body", {}).get("data", {}).get("booking_code", "")
+        for r in results
+    ]
 
     all_format_ok = all(
         re.match(r"^BK-\d{8}-\d{4}$", c) and not c.startswith("TMP-")
@@ -228,18 +358,18 @@ def test_t15_concurrent_distinct_bookings(token):
     if all_201 and all_format_ok and unique_codes:
         print(f"  [PASS] T15: All {n} concurrent requests succeeded (201), unique codes BK-YYYYMMDD-NNNN, no TMP-")
         return True
-    else:
-        print(f"  [FAIL] T15: all_201={all_201}, all_format_ok={all_format_ok}, unique_codes={unique_codes}")
-        return False
+    print(f"  [FAIL] T15: all_201={all_201}, all_format_ok={all_format_ok}, unique_codes={unique_codes}")
+    return False
 
 
-def test_t16_concurrent_deposit(token):
+def test_t16_concurrent_deposit(token, primary_room):
     print("\n--- Testing T16: Two Concurrent Deposit Payments for One Booking ---")
+    day = find_free_day([primary_room["room_id"]], min_days_ahead=420, start_hour=9, end_hour=11)
     created = send_booking_request(token, {
-        "room_id": 1,
-        "rate_id": 1,
-        "start_time": "2027-03-20 09:00:00",
-        "end_time": "2027-03-20 11:00:00",
+        "room_id": primary_room["room_id"],
+        "rate_id": primary_room["rate_id"],
+        "start_time": f"{day} 09:00:00",
+        "end_time": f"{day} 11:00:00",
     })
     booking_id = created.get("body", {}).get("data", {}).get("booking_id")
     if created.get("code") != 201 or not booking_id:
@@ -272,9 +402,13 @@ def test_t16_concurrent_deposit(token):
     with urllib.request.urlopen(detail_req) as response:
         detail = json.loads(response.read().decode("utf-8"))
     payments = detail.get("data", {}).get("payments", [])
-    ok = codes.count(201) == 1 and codes.count(409) == 1 and \
-        "payment_duplicate" in error_codes and len(payments) == 1 and \
-        payments[0].get("status") == "success"
+    ok = (
+        codes.count(201) == 1
+        and codes.count(409) == 1
+        and "payment_duplicate" in error_codes
+        and len(payments) == 1
+        and payments[0].get("status") == "success"
+    )
     if ok:
         print("  [PASS] T16: One payment succeeded, one returned 409 payment_duplicate, and one success payment is stored")
         return True
@@ -286,21 +420,22 @@ def main():
     print("=== STARTING CONCURRENCY TESTS (T1, T2, T15, T16) ===")
     print(f"Target: {BASE_URL}")
 
+    catalog = discover_catalog()
+    primary_room = catalog["rooms"][0]
     token = login("customer@studio.local", "password123")
-    print("  Customer logged in successfully.")
+    print("  Customer logged in and catalog fixtures resolved via HTTP.")
 
-    t1_ok = test_t1_concurrent_room_booking(token)
-    t2_ok = test_t2_concurrent_equipment_stock(token)
-    t15_ok = test_t15_concurrent_distinct_bookings(token)
-    t16_ok = test_t16_concurrent_deposit(token)
+    t1_ok = test_t1_concurrent_room_booking(token, primary_room)
+    t2_ok = test_t2_concurrent_equipment_stock(token, catalog["shared_eq_pair"])
+    t15_ok = test_t15_concurrent_distinct_bookings(token, catalog["rooms"])
+    t16_ok = test_t16_concurrent_deposit(token, primary_room)
 
     print("\n==============================================")
     if t1_ok and t2_ok and t15_ok and t16_ok:
         print(">>> ALL CONCURRENCY TESTS PASSED 100% <<<")
         sys.exit(0)
-    else:
-        print(">>> CONCURRENCY TESTS FAILED <<<")
-        sys.exit(1)
+    print(">>> CONCURRENCY TESTS FAILED <<<")
+    sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@ import type { ApiRoom, ApiBooking, EquipmentItem, Rate } from "@/services/api/co
 
 export type HostStudio = {
   studio_id: number; name: string; address: string; district: string; city: string;
-  phone: string; status: string; description?: string | null;
+  phone: string; public_email?: string | null; status: string; description?: string | null;
   total_rooms?: number; total_equipments?: number; cover_url?: string | null;
 };
 export type HostRoom = Omit<ApiRoom, "studio"> & {

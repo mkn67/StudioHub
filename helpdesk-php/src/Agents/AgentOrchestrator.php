@@ -339,7 +339,71 @@ final class AgentOrchestrator
             $kind = 'rooms';
         }
         if (isset($evidence['contactFallback'])) return StudioContactFallback::response($evidence['contactFallback']);
-        if ($kind==='auth_required') return self::base('Bạn cần đăng nhập tài khoản khách hàng và chức năng tra cứu đơn cần được bật để xem danh sách đơn của mình. Mã đơn trong tin nhắn không cấp quyền truy cập.','unauthorized');
+        if ($kind==='auth_required') return self::base('Bạn cần đăng nhập tài khoản khách hàng để sử dụng tính năng cá nhân (tạo bản nháp đặt phòng hoặc xem đơn của mình). Mã đơn trong tin nhắn không cấp quyền truy cập.','unauthorized') + ['links'=>[['label'=>'Đăng nhập','href'=>'/login']]];
+
+        if ($kind === 'booking_draft') {
+            if (!empty($evidence['draftAuthRequired'])) {
+                return self::base('Bạn vui lòng đăng nhập tài khoản khách hàng để mình chuẩn bị bản nháp đặt phòng và chuyển sang trang thanh toán an toàn.', 'unauthorized')
+                    + ['answerKind' => 'auth_required', 'links' => [['label' => 'Đăng nhập để tiếp tục', 'href' => '/login']]];
+            }
+            if (!empty($evidence['bookingDraft']) && is_array($evidence['bookingDraft'])) {
+                $d = $evidence['bookingDraft'];
+                $deepLink = (string) ($d['deep_link'] ?? '');
+                if (!preg_match('#^/rooms/[1-9]\d*/book\?draftId=[a-f0-9]{32,64}$#', $deepLink)) {
+                    return self::base('Chưa xác minh được liên kết bản nháp đặt phòng hợp lệ.', 'unavailable');
+                }
+                $total = number_format((int) $d['total_amount'], 0, ',', '.');
+                $dep = number_format((int) $d['deposit_amount'], 0, ',', '.');
+                $benefitMap = ['none' => 'Không áp dụng ưu đãi', 'membership' => 'Ưu đãi hạng thành viên', 'host_loyalty' => 'Ưu đãi khách quen của Host'];
+                $benefitLabel = $benefitMap[$d['benefit_type'] ?? 'none'] ?? 'Không áp dụng ưu đãi';
+                $text = "Mình đã chuẩn bị bản nháp đặt phòng cho **{$d['room_name']}** ({$d['start_time']} → {$d['end_time']}, {$d['party_size']} người).\n"
+                    . "- Tổng tạm tính: **{$total} ₫** (Cọc dự kiến: **{$dep} ₫** · {$benefitLabel}).\n"
+                    . "- Lưu ý: Bản nháp chưa giữ lịch phòng và chưa thanh toán. Khi nhấn “Tiếp tục đặt phòng”, hệ thống sẽ kiểm tra lại lịch trống & giá thực tế để bạn tự xác nhận và thanh toán.";
+                return [
+                    'text'       => $text,
+                    'mode'       => 'connected',
+                    'state'      => 'answered',
+                    'sources'    => [],
+                    'citations'  => [],
+                    'answerKind' => 'booking_draft',
+                    'reasonCode' => null,
+                    'cards'      => [[
+                        'kind'               => 'booking_draft',
+                        'title'              => 'Bản nháp đặt phòng: ' . $d['room_name'],
+                        'draftId'            => (string) $d['draft_id'],
+                        'roomId'             => (int) $d['room_id'],
+                        'roomName'           => (string) $d['room_name'],
+                        'startTime'          => (string) $d['start_time'],
+                        'endTime'            => (string) $d['end_time'],
+                        'partySize'          => (int) $d['party_size'],
+                        'estimatedTotal'     => (int) $d['total_amount'],
+                        'depositAmount'      => (int) $d['deposit_amount'],
+                        'benefitLabel'       => $benefitLabel,
+                        'deepLink'           => $deepLink,
+                        'expiresAt'          => (string) $d['expires_at'],
+                        'availabilityNotice' => 'Chưa giữ lịch phòng; kiểm tra lại khi xác nhận.',
+                    ]],
+                ];
+            }
+            return self::base('Mình chưa tạo được bản nháp đặt phòng. Hãy chọn phòng, ngày giờ cụ thể và đăng nhập tài khoản khách hàng trước nhé.');
+        }
+
+        if ($kind === 'quote' && !empty($evidence['quoteResult'])) {
+            $q = $evidence['quoteResult'];
+            if (($q['state'] ?? '') !== 'SUCCESS') {
+                return self::renderReadResult('availability', $q);
+            }
+            $qd = $q['data'];
+            if (empty($qd['available'])) {
+                return array_replace(self::base("Phòng {$qd['room_id']} không còn trống trong khung giờ {$qd['start_time']} → {$qd['end_time']}. Bạn muốn chọn khung giờ khác hoặc phòng khác không?", 'answered'), ['answerKind' => 'catalog', 'reasonCode' => null]);
+            }
+            $qp = $qd['pricing'];
+            $text = "Báo giá tham khảo cho **{$qd['room_name']}** ({$qd['start_time']} → {$qd['end_time']}):\n"
+                . "- Tổng dự kiến: **" . number_format((int) $qp['total_amount'], 0, ',', '.') . " ₫** (Cọc: **" . number_format((int) $qp['deposit_amount'], 0, ',', '.') . " ₫**"
+                . ($qp['discount_amount'] > 0 ? ", đã giảm " . number_format((int) $qp['discount_amount'], 0, ',', '.') . " ₫" : '') . ").\n"
+                . "Báo giá chưa giữ lịch và chưa tạo đơn. Bạn có muốn mình tạo bản nháp để chuyển sang trang đặt phòng không?";
+            return array_replace(self::base($text, 'answered'), ['answerKind' => 'catalog', 'reasonCode' => null]);
+        }
 
         // Nếu đã có yêu cầu gặp nhân viên đang chờ thì ưu tiên báo trạng thái này, bất kể kind là gì.
         if (!empty($evidence['handoff'])) {

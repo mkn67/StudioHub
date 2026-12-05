@@ -200,11 +200,23 @@ class RoomRepository
         $stmt->execute();
         $roomRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+        return [
+            'items'       => $this->hydrateRoomSummaries($roomRows, $rateUnit),
+            'total_items' => $totalItems,
+        ];
+    }
+
+    /**
+     * Hydrate normalized public summary items for raw room + studio rows.
+     *
+     * @param array<int, array<string, mixed>> $roomRows
+     * @param string $rateUnit
+     * @return array<int, array<string, mixed>>
+     */
+    public function hydrateRoomSummaries(array $roomRows, string $rateUnit = 'hour'): array
+    {
         if (empty($roomRows)) {
-            return [
-                'items' => [],
-                'total_items' => $totalItems,
-            ];
+            return [];
         }
 
         $roomIds = array_map(fn($row) => (int) $row['room_id'], $roomRows);
@@ -268,13 +280,11 @@ class RoomRepository
         $reviewSummaryMap = [];
         while ($row = $reviewsStmt->fetch(PDO::FETCH_ASSOC)) {
             $reviewSummaryMap[(int) $row['room_id']] = [
-                'review_count' => (int) $row['review_count'],
+                'review_count'   => (int) $row['review_count'],
                 'average_rating' => round((float) $row['average_rating'], 1),
             ];
         }
 
-        // 6. Prefer the requested unit, then show a real active package for rooms
-        // that only offer another unit (for example fixed livestream sessions).
         $rateStmt = $this->pdo->prepare("
             SELECT room_id, rate_unit, unit_price, unit_minutes
             FROM room_rates
@@ -293,13 +303,12 @@ class RoomRepository
                 continue;
             }
             $displayRateMap[$displayRoomId] = [
-                'rate_unit'  => $row['rate_unit'],
-                'unit_price' => (int) round((float) $row['unit_price']),
+                'rate_unit'    => $row['rate_unit'],
+                'unit_price'   => (int) round((float) $row['unit_price']),
                 'unit_minutes' => (int) $row['unit_minutes'],
             ];
         }
 
-        // 7. Combine results
         $items = [];
         foreach ($roomRows as $row) {
             $roomId = (int) $row['room_id'];
@@ -328,10 +337,7 @@ class RoomRepository
             ];
         }
 
-        return [
-            'items'       => $items,
-            'total_items' => $totalItems,
-        ];
+        return $items;
     }
 
     /**
@@ -351,6 +357,7 @@ class RoomRepository
                    s.district as studio_district,
                    s.city as studio_city,
                    s.phone as studio_phone,
+                   s.public_email as studio_public_email,
                    s.cover_url as studio_cover_url,
                    u.full_name as host_name,
                    u.email as host_email,
@@ -470,9 +477,10 @@ class RoomRepository
                 'description' => $room['studio_description'],
                 'address'     => $room['studio_address'],
                 'district'    => $room['studio_district'],
-                'city'        => $room['studio_city'],
-                'phone'       => $room['studio_phone'],
-                'host_name'   => $room['host_name'],
+                'city'         => $room['studio_city'],
+                'phone'        => $room['studio_phone'],
+                'public_email' => $room['studio_public_email'] ?? null,
+                'host_name'    => $room['host_name'],
                 'host_email'  => $room['host_email'],
                 'host_phone'  => $room['host_phone'] ?: $room['studio_phone'],
                 'host_avatar_url' => $room['host_avatar_url'],

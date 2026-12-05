@@ -64,8 +64,11 @@ body .room-detail-page .room-booking-card:is(:hover, :focus-within) { transform:
  body .public-header-slot .site-header.is-scrolled { height: 64px; min-height: 64px; }
  .host-cta .partner-media { height: 230px; }
 }
-@media (prefers-reduced-motion: reduce) {
+ @media (prefers-reduced-motion: reduce) {
  .room-detail-media .api-lightbox > img { animation: none; }
+ .room-listing-card,
+ body:has(.explore-page) .explore-room-card,
+ body:has(.hero) .home-featured-grid .room-listing-card,
  body .public-header-slot .site-header,
  .motion-active-indicator, .login-arrow svg,
  .home-category-card .category-photo, .home-category-title svg,

@@ -7,30 +7,20 @@ import { ApiMessage, useApiAction } from "@/components/api-ui";
 import { apiRequest, ApiError } from "@/services/api/client";
 import { useResource } from "@/services/api/use-resource";
 import type { ApiRoom, EquipmentItem, Quote, ApiBooking, BookingPage, CalendarData } from "@/services/api/contracts";
-import { rentalRange, sqlVietnamTime, formatApiTime, vnTimestamp, bookingLabels, unitLabels } from "@/services/api/contracts";
+import {
+    rentalRange,
+    sqlVietnamTime,
+    formatApiTime,
+    vnTimestamp,
+    bookingLabels,
+    unitLabels,
+    paymentStatusLabels,
+    paymentTypeLabels,
+    paymentRecordStatusLabels,
+    refundStatusLabels,
+    createIdempotencyKey,
+} from "@/services/api/contracts";
 import { money } from "@/domain/models";
-
-const paymentStatusLabels: Record<string, string> = {
-    unpaid: "Chưa thanh toán",
-    deposit_paid: "Đã cọc",
-    paid: "Đã thanh toán",
-    refund_pending: "Đang chờ hoàn",
-    partially_refunded: "Đã hoàn một phần",
-    refunded: "Đã hoàn tiền (sandbox)",
-};
-const paymentTypeLabels: Record<string, string> = {
-    deposit: "Tiền cọc",
-    remaining: "Phần còn lại",
-    full: "Thanh toán đủ",
-    refund: "Hoàn tiền",
-};
-const paymentTxStatusLabels: Record<string, string> = {
-    success: "Thành công",
-    pending: "Đang xử lý",
-    processing: "Đang xử lý",
-    failed: "Thất bại",
-    refunded: "Đã hoàn",
-};
 
 function paymentStatusFor(booking: ApiBooking): string {
     if (booking.payment_status) return booking.payment_status;
@@ -95,6 +85,18 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
     const idempotencyStorageKey = `studiohub.api-booking-request.${id}`;
     const [selection, setSelection] = useState<Record<string, string>>({});
     const [draftReady, setDraftReady] = useState(false);
+    const [serverDraftId, setServerDraftId] = useState<string | null>(null);
+    const [draftBanner, setDraftBanner] = useState<{
+        status: "loading" | "ready" | "error";
+        notice?: string;
+        liveAvailable?: boolean;
+        unavailabilityReason?: string | null;
+        priceChanged?: boolean;
+        previousTotal?: number;
+        currentTotal?: number;
+        alternatives?: { date?: string; start_time: string; end_time: string }[];
+        errorMessage?: string;
+    } | null>(null);
     const [quote, setQuote] = useState<{ key: string; value: Quote } | null>(null);
     const [quoteError, setQuoteError] = useState<{ key: string; message: string } | null>(null);
     const [suggestions, setSuggestions] = useState<{ date: string; time: string; label: string }[]>([]);
@@ -107,7 +109,7 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
     const calendar = useResource<CalendarData>(r ? `/api/rooms/${encodeURIComponent(id)}/calendar?from=${bounds.from}&to=${bounds.to}` : null);
     const values: Record<string, string> = {
         date: defaultDate, time: "09:00", units: String(r?.rates?.[0]?.minimum_units ?? 1), party_size: "1",
-        rate_id: String(r?.rates?.[0]?.rate_id ?? ""), ...selection
+        rate_id: String(r?.rates?.[0]?.rate_id ?? ""), benefit_type: "none", host_loyalty_policy_id: "", ...selection
     };
     const rate = r?.rates?.find(item => item.rate_id === Number(values.rate_id));
     const units = Number(values.units);
@@ -137,7 +139,17 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
     }));
     const payload = () => {
         if (!r || !rate) throw new Error("Phòng chưa có bảng giá khả dụng.");
-        return {
+        const benefitType = values.benefit_type;
+        const base: {
+            room_id: number;
+            rate_id: number;
+            start_time: string;
+            end_time: string;
+            party_size: number;
+            equipments: { equipment_id: number; quantity: number }[];
+            benefit_type?: "membership" | "host_loyalty" | "none";
+            host_loyalty_policy_id?: number;
+        } = {
             room_id: r.room_id,
             rate_id: rate.rate_id,
             ...rentalRange(values.date, values.time, units, rate),
@@ -146,6 +158,15 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                 .filter(item => ["available", "active"].includes(item.status) && Number(values[`equipment:${item.equipment_id}`]) > 0)
                 .map(item => ({ equipment_id: item.equipment_id, quantity: Number(values[`equipment:${item.equipment_id}`]) }))
         };
+        if (benefitType === "none") {
+            base.benefit_type = "none";
+        } else if (benefitType === "membership") {
+            base.benefit_type = "membership";
+        } else if (benefitType === "host_loyalty" && Number(values.host_loyalty_policy_id) > 0) {
+            base.benefit_type = "host_loyalty";
+            base.host_loyalty_policy_id = Number(values.host_loyalty_policy_id);
+        }
+        return base;
     };
     let preview = "";
     try {
@@ -156,12 +177,91 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
     } catch { /* The quote below shows the actionable validation message. */ }
 
     useEffect(() => {
+        const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+        const urlDraftId = searchParams?.get("draftId") ?? "";
+        const hasServerDraft = /^[a-f0-9]{32,64}$/.test(urlDraftId);
+
+        if (hasServerDraft) {
+            if (!session.ready) return;
+            if (!session.user) {
+                router.replace(`/login?returnTo=${encodeURIComponent(`/rooms/${id}/book?draftId=${urlDraftId}`)}`);
+                return;
+            }
+            let active = true;
+            const loadTimer = window.setTimeout(() => {
+                if (active) setDraftBanner({ status: "loading" });
+            }, 0);
+            void apiRequest<{
+                draft_id: string;
+                room_id: number;
+                rate_id: number;
+                start_time: string;
+                end_time: string;
+                party_size: number;
+                equipments: { equipment_id: number; quantity: number }[];
+                benefit_type?: string;
+                host_loyalty_policy_id?: number | null;
+                previous_quote?: { total_amount?: number; rental_units?: number } | null;
+                current_quote?: { total_amount?: number; rental_units?: number } | null;
+                price_changed?: boolean;
+                live_available?: boolean;
+                unavailability_reason?: string | null;
+                alternatives?: { date?: string; start_time: string; end_time: string }[];
+                availability_notice?: string;
+            }>(`/api/booking-drafts/${encodeURIComponent(urlDraftId)}`)
+                .then(data => {
+                    if (!active) return;
+                    const unitsValue = data.current_quote?.rental_units ?? data.previous_quote?.rental_units ?? 1;
+                    const draftDate = data.start_time.slice(0, 10);
+                    const nextSelection: Record<string, string> = {
+                        rate_id: String(data.rate_id),
+                        date: draftDate,
+                        time: data.start_time.slice(11, 16),
+                        units: String(Math.max(1, Number(unitsValue) || 1)),
+                        party_size: String(Math.max(1, Number(data.party_size) || 1)),
+                        benefit_type: data.benefit_type === "membership" || data.benefit_type === "host_loyalty" ? data.benefit_type : "none",
+                        host_loyalty_policy_id: data.host_loyalty_policy_id ? String(data.host_loyalty_policy_id) : "",
+                    };
+                    for (const eq of data.equipments ?? []) {
+                        if (eq && Number(eq.equipment_id) > 0 && Number(eq.quantity) > 0) {
+                            nextSelection[`equipment:${eq.equipment_id}`] = String(eq.quantity);
+                        }
+                    }
+                    setSelection(nextSelection);
+                    if (/^\d{4}-\d{2}-\d{2}$/.test(draftDate)) setCalendarMonth(draftDate.slice(0, 7));
+                    setServerDraftId(data.draft_id);
+                    setDraftBanner({
+                        status: "ready",
+                        notice: data.availability_notice,
+                        liveAvailable: data.live_available !== false,
+                        unavailabilityReason: data.unavailability_reason ?? null,
+                        priceChanged: Boolean(data.price_changed),
+                        previousTotal: Number(data.previous_quote?.total_amount ?? 0),
+                        currentTotal: Number(data.current_quote?.total_amount ?? 0),
+                        alternatives: data.alternatives ?? [],
+                    });
+                    setDraftReady(true);
+                })
+                .catch(error => {
+                    if (!active) return;
+                    setDraftBanner({
+                        status: "error",
+                        errorMessage: error instanceof Error ? error.message : "Không thể tải bản nháp đặt phòng.",
+                    });
+                    setDraftReady(true);
+                });
+            return () => {
+                active = false;
+                window.clearTimeout(loadTimer);
+            };
+        }
+
         const timer = window.setTimeout(() => {
             try {
                 const draft: unknown = JSON.parse(window.sessionStorage.getItem(draftKey) ?? "{}");
                 if (draft && typeof draft === "object" && !Array.isArray(draft)) {
                     const restored = Object.fromEntries(Object.entries(draft).filter(([key, value]) =>
-                        /^(date|time|units|party_size|rate_id|equipment:\d+)$/.test(key) && typeof value === "string"
+                        /^(date|time|units|party_size|rate_id|benefit_type|host_loyalty_policy_id|equipment:\d+)$/.test(key) && typeof value === "string"
                     ));
                     setSelection(restored);
                     if (typeof restored.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(restored.date)) setCalendarMonth(restored.date.slice(0, 7));
@@ -170,7 +270,7 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
             setDraftReady(true);
         }, 0);
         return () => window.clearTimeout(timer);
-    }, [draftKey]);
+    }, [draftKey, id, router, session.ready, session.user]);
 
     useEffect(() => {
         if (!draftReady) return;
@@ -234,12 +334,55 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
             <p>Chọn gói thuê và thiết bị. Lịch trống cùng tổng tiền sẽ được máy chủ kiểm tra tự động.</p>
         </header>
         <ApiMessage loading={room.loading || equipment.loading} error={room.error || equipment.error}/>
+        {draftBanner && (
+            <section className={`surface booking-draft-banner${draftBanner.status === "error" || draftBanner.liveAvailable === false ? " is-warning" : ""}`} role="status" style={{ marginBottom: "1rem", padding: "0.9rem 1rem", borderLeft: "4px solid var(--brand)" }}>
+                {draftBanner.status === "loading" && <p>Đang nạp bản nháp từ Trợ lý AI và kiểm tra lại lịch trống, giá trực tiếp…</p>}
+                {draftBanner.status === "error" && <p><strong>Không thể dùng bản nháp:</strong> {draftBanner.errorMessage} Bạn vẫn có thể chọn lại ngày giờ bên dưới.</p>}
+                {draftBanner.status === "ready" && (
+                    <div>
+                        <p><strong>Đã điền sẵn từ Trợ lý AI.</strong> {draftBanner.notice}</p>
+                        {draftBanner.priceChanged && (
+                            <p style={{ marginTop: "0.35rem" }}>
+                                <strong>Giá vừa thay đổi:</strong> Từ {money(draftBanner.previousTotal ?? 0)} sang {money(draftBanner.currentTotal ?? 0)} theo biểu giá hiện tại.
+                            </p>
+                        )}
+                        {draftBanner.liveAvailable === false && (
+                            <div style={{ marginTop: "0.45rem" }}>
+                                <p><strong>Khung giờ trong bản nháp hiện không còn trống:</strong> {draftBanner.unavailabilityReason ?? "Vui lòng chọn khung giờ khác."}</p>
+                                {draftBanner.alternatives && draftBanner.alternatives.length > 0 && (
+                                    <div className="actions" style={{ marginTop: "0.5rem", flexWrap: "wrap", gap: "0.5rem" }}>
+                                        {draftBanner.alternatives.map(alt => (
+                                            <button
+                                                type="button"
+                                                key={alt.start_time}
+                                                className="btn secondary"
+                                                onClick={() => {
+                                                    const nextDate = alt.start_time.slice(0, 10);
+                                                    setCalendarMonth(nextDate.slice(0, 7));
+                                                    setSelection(prev => ({
+                                                        ...prev,
+                                                        date: nextDate,
+                                                        time: alt.start_time.slice(11, 16),
+                                                    }));
+                                                }}
+                                            >
+                                                Chọn {alt.start_time.slice(0, 10)} · {alt.start_time.slice(11, 16)} → {alt.end_time.slice(11, 16)}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                )}
+            </section>
+        )}
         {r && <form className="booking-flow-grid" onSubmit={event => {
             event.preventDefault();
             const contact = Object.fromEntries(new FormData(event.currentTarget));
             void action.run(async () => {
                 if (!currentQuote || !session.user) throw new Error("Cần báo giá còn hiệu lực và tài khoản khách hàng.");
-                const bookingBody = { ...payload(), ...contact };
+                const bookingBody = { ...payload(), ...contact, ...(serverDraftId ? { draft_id: serverDraftId } : {}) };
                 let requestKey = "";
                 try {
                     const previous = JSON.parse(window.sessionStorage.getItem(idempotencyStorageKey) ?? "null") as { key?: string; body?: string } | null;
@@ -354,6 +497,45 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                         <label className="checkbox-label"><input required type="checkbox"/> Tôi đã kiểm tra thời gian, giá và nội quy Studio.</label>
                     </> : <p>Đặt phòng cần tài khoản khách hàng. <Link href={`/login?returnTo=${encodeURIComponent(`/rooms/${id}/book`)}`}>Đăng nhập để tiếp tục</Link>.</p>}
                 </section>
+
+                <section className="surface booking-step">
+                    <div className="booking-step-title"><span>05</span><div><h2>Ưu đãi thành viên &amp; Khách quen</h2><p>Mỗi đơn áp dụng tối đa một ưu đãi có lợi nhất trên tiền phòng; không cộng dồn.</p></div></div>
+                    {session.user?.role === "customer" ? (
+                        <div className="actions" style={{ flexWrap: "wrap", gap: "0.65rem" }}>
+                            <button
+                                type="button"
+                                className={values.benefit_type === "none" ? "btn" : "btn secondary"}
+                                onClick={() => setSelection(prev => ({ ...prev, benefit_type: "none", host_loyalty_policy_id: "" }))}
+                            >
+                                Không dùng ưu đãi
+                            </button>
+                            {currentQuote?.eligible_benefits?.membership && (
+                                <button
+                                    type="button"
+                                    className={values.benefit_type === "membership" ? "btn" : "btn secondary"}
+                                    onClick={() => setSelection(prev => ({ ...prev, benefit_type: "membership", host_loyalty_policy_id: "" }))}
+                                >
+                                    Dùng {currentQuote.eligible_benefits.membership.label} (-{money(currentQuote.eligible_benefits.membership.discount_amount)})
+                                </button>
+                            )}
+                            {currentQuote?.eligible_benefits?.host_loyalty && (
+                                <button
+                                    type="button"
+                                    className={values.benefit_type === "host_loyalty" ? "btn" : "btn secondary"}
+                                    onClick={() => {
+                                        const pol = currentQuote.eligible_benefits?.host_loyalty;
+                                        if (!pol) return;
+                                        setSelection(prev => ({ ...prev, benefit_type: "host_loyalty", host_loyalty_policy_id: String(pol.policy_id) }));
+                                    }}
+                                >
+                                    Dùng {currentQuote.eligible_benefits.host_loyalty.label} (-{money(currentQuote.eligible_benefits.host_loyalty.discount_amount)})
+                                </button>
+                            )}
+                        </div>
+                    ) : (
+                        <p>Đăng nhập tài khoản khách hàng để xem ưu đãi hạng thành viên và ưu đãi khách quen tại Studio này.</p>
+                    )}
+                </section>
             </div>
 
             <aside className="surface booking-quote">
@@ -371,10 +553,14 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                             <div key={`${item.equipment_id}-${index}`}><dt>{item.name} · {item.quantity} × {item.pricing_unit === "hour" ? `${item.equipment_hours ?? 0} giờ` : "1 buổi"}</dt><dd>{money(item.subtotal)}</dd></div>
                         )}
                         <div><dt>Thiết bị thuê thêm</dt><dd>{money(currentQuote.pricing.equipment_amount)}</dd></div>
+                        {(currentQuote.pricing.discount_amount ?? 0) > 0 && (
+                            <div><dt>Ưu đãi áp dụng ({currentQuote.pricing.discount_label || currentQuote.pricing.discount_type})</dt><dd>-{money(currentQuote.pricing.discount_amount ?? 0)}</dd></div>
+                        )}
                         <div className="booking-total"><dt>Tổng tiền</dt><dd>{money(currentQuote.pricing.total_amount)}</dd></div>
                         <div><dt>Cọc cần thanh toán</dt><dd>{money(currentQuote.pricing.deposit_amount)}</dd></div>
+                        <div><dt>Còn lại khi nhận phòng</dt><dd>{money(currentQuote.pricing.remaining_amount ?? Math.max(0, currentQuote.pricing.total_amount - currentQuote.pricing.deposit_amount))}</dd></div>
                     </dl>
-                    <p className="booking-help">Studio giữ lịch đến {formatApiTime(currentQuote.busy_end)} để dọn phòng. Phần cọc nằm trong tổng tiền, không cộng thêm.</p>
+                    <p className="booking-help">Studio giữ lịch đến {formatApiTime(currentQuote.busy_end)} để dọn phòng. Tiền đặt cọc nằm trong tổng tiền sau ưu đãi, không cộng thêm.</p>
                     {currentQuote.policy && <section className="booking-policy-summary" aria-label="Điều kiện thuê của Studio">
                         <h3>Điều kiện thuê</h3>
                         <p>Hoạt động {String(currentQuote.policy.open_hour).padStart(2, "0")}:00–{String(currentQuote.policy.close_hour).padStart(2, "0")}:00 · Cần đặt trước ít nhất {currentQuote.policy.minimum_advance_minutes} phút · Dọn/setup {currentQuote.policy.buffer_minutes} phút.</p>
@@ -423,13 +609,25 @@ export function BackendBookings({ host = false, history = false }: {
       {list.data && <><div className="surface booking-table-card"><div className="api-table-wrap"><table><thead><tr><th>Mã đơn</th><th>Phòng</th><th>Bắt đầu</th><th>Trạng thái đơn</th><th>Thanh toán</th><th>Tổng</th></tr></thead><tbody>{list.data.items.map(b => <tr key={b.booking_id}><td><Link className="booking-code-link" href={`${host ? "/host/bookings" : "/my-bookings"}/${b.booking_id}`}>{b.booking_code}</Link></td><td><span className="booking-room-cell">{b.room_name}</span></td><td>{formatApiTime(b.start_time)}</td><td><span className={`booking-status-pill ${b.status}`}>{bookingLabels[b.status] ?? b.status}</span></td><td><span className={`payment-badge ${paymentStatusFor(b)}`}>{paymentStatusLabels[paymentStatusFor(b)] ?? paymentStatusFor(b)}</span></td><td className="booking-money-cell">{money(b.total_amount)}</td></tr>)}</tbody></table></div>{!list.data.items.length && <p className="booking-empty-note">{history ? "Chưa có đơn nào ở trạng thái này." : "Chưa có đơn thuê phù hợp."}</p>}</div><div className="actions booking-pagination"><button className="btn secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Trang trước</button><span>Trang {page} / {list.data.total_pages}</span><button className="btn secondary" disabled={page >= list.data.total_pages} onClick={() => setPage(page + 1)}>Trang sau</button></div></>}
     </section>;
 }
-export function BackendBookingDetail({ id, host = false, payment = false }: {
+export function BackendBookingDetail({ id, host = false, payment = false, paymentResult = false }: {
     id: string;
     host?: boolean;
     payment?: boolean;
+    paymentResult?: boolean;
 }) {
     const booking = useResource<ApiBooking>(`/api/bookings/${encodeURIComponent(id)}`), action = useApiAction();
+    const router = useRouter();
     const [sandboxConsent, setSandboxConsent] = useState(false);
+    const [initialPlan, setInitialPlan] = useState<"deposit" | "full">("deposit");
+    const [paymentNotice, setPaymentNotice] = useState<{ tone: "info" | "error" | "success"; text: string } | null>(null);
+    const [paymentKeys, setPaymentKeys] = useState<Record<string, string>>(() => ({
+        deposit: createIdempotencyKey("paydep"),
+        full: createIdempotencyKey("payful"),
+        remaining: createIdempotencyKey("payrem"),
+    }));
+    const [refundAmount, setRefundAmount] = useState("");
+    const [refundReason, setRefundReason] = useState("manual_refund");
+    const [refundKey, setRefundKey] = useState(() => createIdempotencyKey("ref"));
     const [rescheduleOpen, setRescheduleOpen] = useState(false);
     const [rescheduleDate, setRescheduleDate] = useState("");
     const [rescheduleTime, setRescheduleTime] = useState("09:00");
@@ -437,23 +635,120 @@ export function BackendBookingDetail({ id, host = false, payment = false }: {
     const [overtimeMinutes, setOvertimeMinutes] = useState(0);
     const b = booking.data;
     const savedReview = useResource<{ review_id: number; rating: number; review_text: string } | null>(!host && !payment && b?.status === "completed" ? `/api/bookings/${encodeURIComponent(id)}/review` : null);
-    const mutate = (suffix: string, body?: unknown, method: "POST" | "PATCH" = "POST") => { void action.run(async () => { await apiRequest(`/api/bookings/${id}/${suffix}`, { method, body }); booking.reload(); }); };
-    const paid = b?.payments?.filter(p => p.status === "success").reduce((sum, p) => sum + Number(p.amount), 0) ?? 0;
+    const mutate = (suffix: string, body?: unknown, method: "POST" | "PATCH" = "POST", idempotencyKey?: string) => {
+        void action.run(async () => {
+            await apiRequest(`/api/bookings/${id}/${suffix}`, { method, body, idempotencyKey });
+            booking.reload();
+        });
+    };
+    const triggerSandboxPayment = (paymentType: "deposit" | "full" | "remaining") => {
+        const key = paymentKeys[paymentType] ?? createIdempotencyKey("pay");
+        setPaymentNotice(null);
+        void action.run(async () => {
+            const res = await apiRequest<{ status: string; failure_reason?: string | null; transaction_code?: string }>(`/api/bookings/${id}/payments`, {
+                method: "POST",
+                body: { payment_type: paymentType, payment_method: "sandbox_qr" },
+                idempotencyKey: key,
+            });
+            if (res.status === "failed") {
+                setPaymentKeys(prev => ({ ...prev, [paymentType]: createIdempotencyKey("pay") }));
+                setPaymentNotice({
+                    tone: "error",
+                    text: `Thanh toán mô phỏng thất bại (${res.failure_reason ?? "sandbox_declined"}). Bạn có thể thử lại trước khi đơn hết hạn.`,
+                });
+                booking.reload();
+                return;
+            }
+            if (res.status === "pending") {
+                setPaymentNotice({
+                    tone: "info",
+                    text: `Giao dịch ${res.transaction_code ?? ""} đang chờ máy chủ xác nhận. Hãy tải lại để cập nhật trạng thái thực tế.`,
+                });
+                booking.reload();
+                return;
+            }
+            setPaymentNotice({
+                tone: "success",
+                text: `Máy chủ đã ghi nhận thanh toán thành công (${res.transaction_code ?? ""}).`,
+            });
+            booking.reload();
+            if (payment && !paymentResult) {
+                router.push(`/payment/${id}/result`);
+            }
+        });
+    };
+    const paid = b?.paid_total ?? (b?.payments?.filter(p => p.status === "success").reduce((sum, p) => sum + Number(p.amount), 0) ?? 0);
+    const refunded = b?.refunded_total ?? (b?.refunds?.filter(r => r.status === "success").reduce((sum, r) => sum + Number(r.amount), 0) ?? 0);
     const paymentStatus = b ? paymentStatusFor(b) : "unpaid";
     const pendingMessage = b?.status === "pending" ? paid > 0 ? "Đã ghi nhận thanh toán · đang chờ Studio xác nhận" : "Đang giữ lịch tạm thời · chờ thanh toán" : null;
     const overtimeBlocks = overtimeMinutes > 0 ? Math.ceil(overtimeMinutes / 30) : 0;
     const estimatedOvertimeFee = overtimeBlocks * (b?.overtime_per_30m ?? 0);
-    const remainingDue = b ? Math.max(0, Number(b.total_amount) - paid) : 0;
+    const remainingDue = b ? (b.remaining_amount ?? Math.max(0, Number(b.total_amount) - paid)) : 0;
+    const refundable = b ? (b.refundable_amount ?? Math.max(0, paid - refunded)) : 0;
+
+    const resultSummary = (() => {
+        if (!b || !paymentResult) return null;
+        if (b.status === "expired") {
+            return {
+                tone: "error",
+                title: "Đơn đặt phòng đã hết hạn",
+                detail: refunded > 0 ? `Khoản đã thu (${money(refunded)}) đã được ghi nhận hoàn tiền mô phỏng.` : "Thời hạn giữ chỗ đã kết thúc và lịch phòng đã được giải phóng.",
+            };
+        }
+        if (["cancelled", "rejected"].includes(b.status)) {
+            return {
+                tone: "error",
+                title: `Đơn đã ${b.status === "rejected" ? "bị từ chối" : "hủy"}`,
+                detail: refunded > 0 ? `Đã ghi nhận hoàn tiền mô phỏng ${money(refunded)}.` : "Đơn không còn hiệu lực thanh toán.",
+            };
+        }
+        if (paymentStatus === "failed") {
+            return {
+                tone: "error",
+                title: "Thanh toán chưa thành công",
+                detail: "Giao dịch gần nhất thất bại. Bạn có thể quay lại bước thanh toán để thử lại nếu đơn chưa hết hạn.",
+            };
+        }
+        if (paymentStatus === "pending") {
+            return {
+                tone: "info",
+                title: "Đang chờ xác nhận thanh toán",
+                detail: "Máy chủ chưa nhận được kết quả cuối cùng. Nhấn Làm mới để đồng bộ trạng thái.",
+            };
+        }
+        if (["deposit_paid", "partially_paid", "paid", "partially_refunded", "refunded"].includes(paymentStatus)) {
+            return {
+                tone: "success",
+                title: "Đã nhận kết quả thanh toán từ máy chủ",
+                detail: `Trạng thái đơn: ${bookingLabels[b.status] ?? b.status} · Trạng thái thanh toán: ${paymentStatusLabels[paymentStatus] ?? paymentStatus}.`,
+            };
+        }
+        return {
+            tone: "info",
+            title: "Chưa ghi nhận thanh toán",
+            detail: "Đơn hiện chưa có giao dịch thanh toán thành công nào trên máy chủ.",
+        };
+    })();
+
     return <section className="booking-detail-page">
       <div className="booking-detail-topbar">
         <div>
           <p className="booking-eyebrow">{host ? "Quản lý đơn thuê" : "Thông tin đơn đặt"}</p>
-          <h1>{payment ? "Thanh toán sandbox" : "Chi tiết đơn thuê"}</h1>
+          <h1>{paymentResult ? "Kết quả thanh toán sandbox" : payment ? "Thanh toán sandbox" : "Chi tiết đơn thuê"}</h1>
           {b && <p className="booking-detail-subtitle">{b.booking_code} · {b.room_name}{b.studio_name ? ` · ${b.studio_name}` : ""}</p>}
         </div>
-        <button className="btn secondary" onClick={booking.reload}>Làm mới</button>
+        <div className="actions">
+          {paymentResult && b && <Link className="btn secondary" href={`/my-bookings/${b.booking_id}`}>Xem chi tiết đơn</Link>}
+          {paymentResult && b && b.status === "pending" && paid === 0 && <Link className="btn" href={`/payment/${b.booking_id}`}>Quay lại thanh toán</Link>}
+          <button className="btn secondary" onClick={booking.reload}>Làm mới</button>
+        </div>
       </div>
       <ApiMessage loading={booking.loading} error={booking.error || action.error}/>
+      {paymentNotice && <p className="note" role={paymentNotice.tone === "error" ? "alert" : "status"}>{paymentNotice.text}</p>}
+      {resultSummary && <div className="surface booking-detail-card" role="status" style={{ marginBottom: "1rem" }}>
+        <strong>{resultSummary.title}</strong>
+        <p style={{ marginBottom: 0 }}>{resultSummary.detail}</p>
+      </div>}
       {b && <div className="booking-detail-grid">
         <div className="booking-detail-main">
           <div className="surface booking-detail-card">
@@ -474,11 +769,24 @@ export function BackendBookingDetail({ id, host = false, payment = false }: {
             <h2>Giao dịch</h2>
             {b.payments?.length ? <ul className="booking-tx-list">{b.payments.map(p => <li key={p.payment_id}>
               <div>
-                <strong>{paymentTypeLabels[p.payment_type] ?? p.payment_type}</strong>
-                <span className={`booking-tx-status ${p.status}`}>{paymentTxStatusLabels[p.status] ?? p.status}</span>
+                <strong>{p.transaction_code ? `${p.transaction_code} · ` : ""}{paymentTypeLabels[p.payment_type] ?? p.payment_type}</strong>
+                <span className={`booking-tx-status ${p.status}`}>{paymentRecordStatusLabels[p.status] ?? p.status}</span>
+                {p.failure_reason && <small style={{ display: "block", color: "var(--muted)" }}>Lý do: {p.failure_reason}</small>}
               </div>
               <span className="booking-tx-amount">{money(p.amount)}</span>
             </li>)}</ul> : <p className="booking-empty-note">Chưa có giao dịch.</p>}
+          </div>
+
+          <div className="surface booking-detail-card">
+            <h2>Lịch sử hoàn tiền</h2>
+            {b.refunds?.length ? <ul className="booking-tx-list">{b.refunds.map(ref => <li key={ref.refund_id}>
+              <div>
+                <strong>{ref.transaction_code}</strong>
+                <span className={`booking-tx-status ${ref.status}`}>{refundStatusLabels[ref.status] ?? ref.status}</span>
+                <small style={{ display: "block", color: "var(--muted)" }}>{ref.reason} · {formatApiTime(ref.created_at)}</small>
+              </div>
+              <span className="booking-tx-amount">{money(ref.amount)}</span>
+            </li>)}</ul> : <p className="booking-empty-note">Chưa có giao dịch hoàn tiền.</p>}
           </div>
 
           {!host && rescheduleOpen && ["pending", "confirmed"].includes(b.status) && <form className="booking-policy-summary" onSubmit={e => {
@@ -511,28 +819,59 @@ export function BackendBookingDetail({ id, host = false, payment = false }: {
               <div><dt>Phòng studio</dt><dd>{money(b.room_amount)}</dd></div>
               {Number(b.equipment_amount) > 0 && <div><dt>Thiết bị đi kèm</dt><dd>{money(b.equipment_amount)}</dd></div>}
               {(b.overtime_amount ?? 0) > 0 && <div><dt>Phụ thu quá giờ ({b.overtime_minutes ?? 0} phút)</dt><dd>{money(b.overtime_amount ?? 0)}</dd></div>}
+              {(b.discount_amount ?? 0) > 0 && <div><dt>Ưu đãi áp dụng{b.discount_label ? ` (${b.discount_label})` : ""}</dt><dd>-{money(b.discount_amount ?? 0)}</dd></div>}
               <div><dt>Cọc tối thiểu</dt><dd>{money(b.deposit_amount)}</dd></div>
               <div><dt>Đã ghi nhận</dt><dd>{money(paid)}</dd></div>
+              {refunded > 0 && <div><dt>Đã hoàn (sandbox)</dt><dd>{money(refunded)}</dd></div>}
               <div className="booking-total"><dt>Tổng</dt><dd>{money(b.total_amount)}</dd></div>
               {remainingDue > 0 && paid > 0 && <div><dt>Còn lại cần thanh toán</dt><dd>{money(remainingDue)}</dd></div>}
             </dl>
             {!host && ["pending", "confirmed", "checked_in"].includes(b.status) && <div className="booking-summary-actions">
-              <p className="booking-sandbox-note">Thanh toán mô phỏng trên máy chủ, không chuyển tiền thật. Khoản cần hoàn mới chỉ được ghi nhận; chưa có hoàn tiền thật.</p>
+              <p className="booking-sandbox-note">Thanh toán mô phỏng trên máy chủ, không chuyển tiền thật. Khoản hoàn nếu đủ điều kiện sẽ được ghi nhận vào sổ cái sandbox.</p>
+              {b.status === "pending" && paid === 0 && <div className="actions" style={{ marginBottom: "0.5rem" }}>
+                <label className="checkbox-label"><input type="radio" name="initialPlan" checked={initialPlan === "deposit"} onChange={() => setInitialPlan("deposit")}/> Trả cọc ({money(b.deposit_amount)})</label>
+                <label className="checkbox-label"><input type="radio" name="initialPlan" checked={initialPlan === "full"} onChange={() => setInitialPlan("full")}/> Trả toàn bộ ({money(b.total_amount)})</label>
+              </div>}
               <label className="checkbox-label"><input type="checkbox" checked={sandboxConsent} onChange={e => setSandboxConsent(e.target.checked)}/> Tôi hiểu đây là thanh toán sandbox.</label>
               <div className="actions booking-summary-buttons">
-                {b.status === "pending" && paid === 0 && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => mutate("payments", { payment_type: "deposit", payment_method: "sandbox_qr" })}>Mô phỏng trả cọc</button>}
-                {["confirmed", "checked_in"].includes(b.status) && paid < Number(b.total_amount) && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => mutate("payments", { payment_type: "remaining", payment_method: "sandbox_qr" })}>Mô phỏng trả phần còn lại</button>}
+                {b.status === "pending" && paid === 0 && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => triggerSandboxPayment(initialPlan)}>{action.busy ? "Đang xử lý…" : initialPlan === "full" ? "Mô phỏng thanh toán đủ" : "Mô phỏng trả cọc"}</button>}
+                {["confirmed", "checked_in"].includes(b.status) && remainingDue > 0 && <button className="btn" disabled={action.busy || !sandboxConsent} onClick={() => triggerSandboxPayment("remaining")}>{action.busy ? "Đang xử lý…" : `Mô phỏng trả phần còn lại (${money(remainingDue)})`}</button>}
                 {["pending", "confirmed"].includes(b.status) && (b.reschedule_count ?? 0) < 1 && <button className="btn secondary" disabled={action.busy} onClick={() => { if (!rescheduleDate) setRescheduleDate(sqlVietnamTime(new Date(Date.now() + 86400000)).slice(0, 10)); setRescheduleOpen(v => !v); }}>Đổi lịch</button>}
-                {["pending", "confirmed"].includes(b.status) && <button className="btn secondary" disabled={action.busy} onClick={() => { if (window.confirm("Hủy đơn này? Khoản cần hoàn sẽ được backend ghi nhận, chưa có hoàn tiền thật.")) mutate("cancel"); }}>Hủy đơn</button>}
+                {["pending", "confirmed"].includes(b.status) && <button className="btn secondary" disabled={action.busy} onClick={() => { if (window.confirm("Hủy đơn này? Nếu đủ điều kiện hoàn theo chính sách, khoản hoàn mô phỏng sẽ được ghi nhận ngay.")) mutate("cancel"); }}>Hủy đơn</button>}
               </div>
             </div>}
             {host && <div className="booking-summary-actions">
               <div className="actions booking-summary-buttons">
-                {(b.status === "pending" ? ["confirmed", "rejected"] : b.status === "confirmed" ? ["checked_in", "cancelled"] : b.status === "checked_in" ? ["completed"] : []).map(status => <button className="btn secondary" disabled={action.busy} key={status} onClick={() => {
-                  if (status === "completed") { setOvertimeOpen(v => !v); return; }
-                  if (!["cancelled", "rejected"].includes(status) || window.confirm("Từ chối/hủy đơn này?")) mutate("status", { status }, "PATCH");
-                }}>{bookingLabels[status]}</button>)}
+                {(b.status === "pending" ? ["confirmed", "rejected"] : b.status === "confirmed" ? ["checked_in", "cancelled"] : b.status === "checked_in" ? ["completed"] : []).map(status => {
+                  const disabledByPayment = (status === "confirmed" && paid <= 0) || (status === "completed" && remainingDue > 0);
+                  return <button className="btn secondary" disabled={action.busy || disabledByPayment} key={status} title={disabledByPayment ? (status === "confirmed" ? "Khách cần thanh toán cọc hoặc đủ trước khi xác nhận" : "Cần thanh toán đủ trước khi hoàn thành") : undefined} onClick={() => {
+                    if (status === "completed") { setOvertimeOpen(v => !v); return; }
+                    if (!["cancelled", "rejected"].includes(status) || window.confirm("Từ chối/hủy đơn này? Hệ thống sẽ ghi nhận hoàn tiền mô phỏng nếu khách đã thanh toán.")) mutate("status", { status }, "PATCH");
+                  }}>{bookingLabels[status]}</button>;
+                })}
               </div>
+              {refundable > 0 && <section className="booking-policy-summary" style={{ marginTop: "0.85rem" }}>
+                <h3>Hoàn tiền mô phỏng (Sandbox)</h3>
+                <p>Số tiền tối đa còn có thể hoàn: <strong>{money(refundable)}</strong>. Thao tác này trừ số dư mô phỏng của Host trên sổ cái.</p>
+                <form className="actions" style={{ flexWrap: "wrap", gap: "0.5rem" }} onSubmit={event => {
+                  event.preventDefault();
+                  const parsed = refundAmount.trim() === "" ? refundable : Number(refundAmount);
+                  void action.run(async () => {
+                    await apiRequest(`/api/bookings/${id}/refunds`, {
+                      method: "POST",
+                      body: { amount: parsed, reason: refundReason.trim() || "manual_refund" },
+                      idempotencyKey: refundKey,
+                    });
+                    setRefundKey(createIdempotencyKey("ref"));
+                    setRefundAmount("");
+                    booking.reload();
+                  });
+                }}>
+                  <label>Số tiền hoàn (VND)<input type="number" min={1} max={refundable} step={1} placeholder={String(refundable)} value={refundAmount} onChange={e => setRefundAmount(e.target.value)}/></label>
+                  <label>Lý do<input type="text" maxLength={50} required value={refundReason} onChange={e => setRefundReason(e.target.value)}/></label>
+                  <button className="btn secondary" type="submit" disabled={action.busy}>{action.busy ? "Đang xử lý…" : "Thực hiện hoàn tiền"}</button>
+                </form>
+              </section>}
             </div>}
           </div>
         </aside>

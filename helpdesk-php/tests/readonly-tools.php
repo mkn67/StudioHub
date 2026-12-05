@@ -167,3 +167,39 @@ test('discovery nullable filters never become invented free-price or district re
     \StudioHub\Helpdesk\Tools\Schema::check(null,['type'=>['integer','null'],'minimum'=>1]);
     fails(fn()=>\StudioHub\Helpdesk\Tools\Schema::check('fake',['type'=>['integer','null'],'minimum'=>1]),'invalid_tool_arguments');
 });
+
+test('calculate_booking_quote and create_booking_draft enforce customer auth and validated deep links',function()use($guest){
+    $quoteArgs=['room_id'=>12,'rate_id'=>3,'start_time'=>'2099-11-15 09:00:00','end_time'=>'2099-11-15 11:00:00','party_size'=>4];
+    $availData=['available'=>true,'room'=>['room_id'=>12],'pricing'=>['room_amount'=>400000,'equipment_amount'=>0,'total_amount'=>400000,'deposit_amount'=>120000],'start_time'=>'2099-11-15 09:00:00','end_time'=>'2099-11-15 11:00:00'];
+    $httpGuest=new FakeTransport([apiResponse($availData)]);
+    $mGuest=new ScriptedModel([call('calculate_booking_quote',$quoteArgs),['content'=>'{"kind":"quote"}'],call('create_booking_draft',$quoteArgs,'call_2'),['content'=>'{"kind":"booking_draft"}']]);
+    [$sg]=readService($mGuest,$httpGuest);
+    $cid=$sg->create([],$guest)['conversation']['id'];
+    $qRes=$sg->send($cid,['text'=>'Tính thử tiền phòng 12 ngày 15/11/2099','clientMessageId'=>Util::id()],$guest);
+    check(str_contains($qRes['response']['text'],'400.000 ₫'));
+    check(str_contains($qRes['response']['text'],'120.000 ₫'));
+    $dGuest=$sg->send($cid,['text'=>'Tạo bản nháp đặt phòng cho mình','clientMessageId'=>Util::id()],$guest);
+    check($dGuest['response']['state']==='unauthorized');
+    check($dGuest['response']['links'][0]['href']==='/login');
+
+    $customer=customerActor();
+    $draftId=str_repeat('ab',24);
+    $draftPayload=['draft_id'=>$draftId,'room_id'=>12,'room_name'=>'Podcast A','start_time'=>'2099-11-15 09:00:00','end_time'=>'2099-11-15 11:00:00','party_size'=>4,'benefit_type'=>'membership','quote'=>['total_amount'=>380000,'deposit_amount'=>114000],'expires_at'=>'2099-11-15 08:00:00','holds_inventory'=>false];
+    $httpCust=new FakeTransport([apiResponse($draftPayload)]);
+    $mCust=new ScriptedModel([call('create_booking_draft',$quoteArgs),['content'=>'{"kind":"booking_draft"}']]);
+    [$sc]=readService($mCust,$httpCust);
+    $cid2=$sc->create([],$customer)['conversation']['id'];
+    $dCust=$sc->send($cid2,['text'=>'Chuẩn bị bản nháp phòng 12','clientMessageId'=>Util::id()],$customer);
+    check($dCust['response']['state']==='answered');
+    check($dCust['response']['cards'][0]['kind']==='booking_draft');
+    check($dCust['response']['cards'][0]['deepLink']==='/rooms/12/book?draftId='.$draftId);
+
+    $badPayload=$draftPayload;
+    $badPayload['draft_id']='../evil-path';
+    $mBad=new ScriptedModel([call('create_booking_draft',$quoteArgs),['content'=>'{"kind":"booking_draft"}']]);
+    [$sb]=readService($mBad,new FakeTransport([apiResponse($badPayload)]));
+    $cid3=$sb->create([],$customer)['conversation']['id'];
+    $dBad=$sb->send($cid3,['text'=>'Chuẩn bị bản nháp phòng 12','clientMessageId'=>Util::id()],$customer);
+    check($dBad['response']['state']==='unavailable');
+    check(empty($dBad['response']['cards']));
+});

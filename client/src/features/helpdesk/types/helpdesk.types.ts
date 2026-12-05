@@ -2,7 +2,35 @@ export type HelpdeskContext = { surface: "public" | "customer" | "host" | "admin
 export type HelpdeskReference = { title: string; reference?: string; href?: string };
 // Only a verified server transport may supply these read-only result cards.
 export type HelpdeskCard =
-  | { kind: "room"; title: string; roomId: string; description: string }
+  | {
+      kind: "room";
+      title: string;
+      roomId: string;
+      description: string;
+      imageUrl?: string;
+      studioName?: string;
+      district?: string;
+      capacity?: number;
+      hourlyPrice?: number;
+      rateUnit?: string;
+    }
+  | {
+      kind: "booking_draft";
+      title: string;
+      draftId: string;
+      roomId: string;
+      roomName: string;
+      studioName?: string;
+      startTime: string;
+      endTime: string;
+      partySize: number;
+      estimatedTotal: number;
+      depositAmount: number;
+      benefitLabel?: string;
+      deepLink: string;
+      expiresAt: string;
+      availabilityNotice: string;
+    }
   | { kind: "availability"; title: string; description: string; checkedAt: string }
   | { kind: "booking"; title: string; bookingStatus: string; paymentStatus: string; refundStatus: string }
   | { kind: "ticket"; title: string; ticketId: string; status: string };

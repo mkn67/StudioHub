@@ -125,7 +125,22 @@ class AuthService
             );
         }
 
-        // Account lock check
+        // Account status checks
+        if ($user['status'] === 'deactivated') {
+            throw new ApiException(
+                403,
+                'account_deactivated',
+                'Tài khoản này đã bị vô hiệu hóa và không thể đăng nhập',
+                [
+                    [
+                        'field'   => 'status',
+                        'code'    => 'account_deactivated',
+                        'message' => 'Tài khoản đã bị quản trị viên vô hiệu hóa',
+                    ]
+                ]
+            );
+        }
+
         if ($user['status'] === 'locked') {
             throw new ApiException(
                 403,
@@ -180,6 +195,10 @@ class AuthService
 
         if (!$user) {
             throw new ApiException(404, 'user_not_found', 'Người dùng không tồn tại');
+        }
+
+        if ($user['status'] === 'deactivated') {
+            throw new ApiException(403, 'account_deactivated', 'Tài khoản này đã bị vô hiệu hóa');
         }
 
         if ($user['status'] === 'locked') {
@@ -330,7 +349,7 @@ class AuthService
             'expires_in_seconds' => 900,
         ];
 
-        if ($user && ($user['status'] ?? 'active') !== 'locked') {
+        if ($user && ($user['status'] ?? 'active') === 'active') {
             $pdo = $this->pdo ?? Db::getConnection();
             $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
             $codeHash = hash('sha256', $code);
@@ -367,7 +386,7 @@ class AuthService
         $newPassword = (string) $input['new_password'];
 
         $user = $this->userRepository->findByEmail($email);
-        if (!$user || ($user['status'] ?? 'active') === 'locked') {
+        if (!$user || ($user['status'] ?? 'active') !== 'active') {
             throw new ApiException(400, 'invalid_reset_code', 'Mã khôi phục không hợp lệ hoặc đã hết hạn');
         }
 

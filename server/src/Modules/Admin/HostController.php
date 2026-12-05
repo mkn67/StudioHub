@@ -14,12 +14,17 @@ use PDO;
 class HostController
 {
     private StatsService $statsService;
+    private ReportingService $reportingService;
     private PDO $pdo;
 
-    public function __construct(?StatsService $statsService = null, ?PDO $pdo = null)
-    {
+    public function __construct(
+        ?StatsService $statsService = null,
+        ?PDO $pdo = null,
+        ?ReportingService $reportingService = null
+    ) {
         $this->statsService = $statsService ?? new StatsService();
         $this->pdo = $pdo ?? Db::getConnection();
+        $this->reportingService = $reportingService ?? new ReportingService($this->pdo, $this->statsService);
     }
 
     /**
@@ -141,33 +146,24 @@ class HostController
     public function reportSeries(Request $request): void
     {
         $hostId = (int) $request->user()['user_id'];
-        $period = $this->statsService->resolvePeriod($request->query());
-        $from = $period['from_dt'];
-        $to = $period['to_dt'];
-        $bookings = $this->pdo->prepare("SELECT DATE(b.start_time) AS date, COUNT(*) AS total FROM bookings b JOIN rooms r ON r.room_id = b.room_id JOIN studios s ON s.studio_id = r.studio_id WHERE s.host_id = ? AND b.start_time >= ? AND b.start_time < ? AND b.status <> 'expired' GROUP BY DATE(b.start_time)");
-        $bookings->execute([$hostId, $from, $to]);
-        $series = [];
-        foreach ($bookings->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $series[$row['date']] = ['date' => $row['date'], 'bookings' => (int) $row['total'], 'revenue' => 0];
-        }
-        $revenue = $this->pdo->prepare("SELECT DATE(b.completed_at) AS date, COALESCE(SUM(b.total_amount), 0) AS total FROM bookings b JOIN rooms r ON r.room_id = b.room_id JOIN studios s ON s.studio_id = r.studio_id WHERE s.host_id = ? AND b.status = 'completed' AND b.completed_at >= ? AND b.completed_at < ? GROUP BY DATE(b.completed_at)");
-        $revenue->execute([$hostId, $from, $to]);
-        foreach ($revenue->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $series[$row['date']] ??= ['date' => $row['date'], 'bookings' => 0, 'revenue' => 0];
-            $series[$row['date']]['revenue'] = (int) round((float) $row['total']);
-        }
-        ksort($series);
-        ApiResponse::ok(['period' => ['from' => $period['from'], 'to' => $period['to']], 'series' => array_values($series)], 'Lấy chuỗi báo cáo Host thành công');
+        $result = $this->reportingService->getDailySeriesForEndpoint($hostId, $request->query());
+        ApiResponse::ok($result, 'Lấy chuỗi báo cáo Host thành công');
+    }
+
+    /** GET /api/host/reports/summary */
+    public function reportSummary(Request $request): void
+    {
+        $hostId = (int) $request->user()['user_id'];
+        $result = $this->reportingService->getFinancialReport($hostId, $request->query());
+        ApiResponse::ok($result, 'Lấy báo cáo doanh thu Host thành công');
     }
 
     /** GET /api/host/overview */
     public function overview(Request $request): void
     {
         $hostId = (int) $request->user()['user_id'];
-        $stats = $this->statsService->getHostStatistics($hostId, $request->query());
-        $stmt = $this->pdo->prepare("SELECT b.booking_id, b.booking_code, b.room_id, r.name AS room_name, b.start_time, b.end_time, b.status FROM bookings b JOIN rooms r ON r.room_id = b.room_id JOIN studios s ON s.studio_id = r.studio_id WHERE s.host_id = ? AND ((b.status = 'pending' AND b.expires_at > NOW()) OR b.status IN ('confirmed','checked_in')) AND b.start_time >= NOW() ORDER BY b.start_time LIMIT 10");
-        $stmt->execute([$hostId]);
-        ApiResponse::ok(['statistics' => $stats, 'upcoming_bookings' => $stmt->fetchAll(PDO::FETCH_ASSOC)], 'Lấy tổng quan Host thành công');
+        $result = $this->reportingService->getHostOverview($hostId);
+        ApiResponse::ok($result, 'Lấy tổng quan Host thành công');
     }
 
     private function ownedStudioId(int $userId, int $studioId): int

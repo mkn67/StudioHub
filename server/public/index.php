@@ -40,6 +40,11 @@ use App\Modules\Studios\ProjectFileController;
 use App\Modules\Equipment\EquipmentCategoryController;
 use App\Modules\Equipment\ConsumableController;
 use App\Modules\Booking\BookingController;
+use App\Modules\Booking\BookingDraftController;
+use App\Modules\Discovery\DiscoveryController;
+use App\Modules\Finance\HostFinanceController;
+use App\Modules\Insights\HostInsightController;
+use App\Modules\Promotions\PromotionController;
 use App\Modules\Admin\AdminController;
 use App\Modules\Admin\HostController;
 use App\Modules\HostApplications\HostApplicationController;
@@ -78,8 +83,11 @@ $router->patch('/api/account/notification-preferences', [AccountController::clas
 $router->get('/api/account/identity-verification', [AccountController::class, 'identityVerification'], [new AuthMiddleware()]);
 $router->post('/api/account/identity-verification', [AccountController::class, 'submitIdentityVerification'], [new AuthMiddleware(), new RateLimitMiddleware('identity-verification', 5, 86400)]);
 
-// --- Phase 4: Public Catalog Routes ---
+// --- Phase 4: Public Catalog & Discovery Routes ---
+$router->get('/api/locations', [DiscoveryController::class, 'locations']);
 $router->get('/api/rooms', [RoomController::class, 'index']);
+$router->get('/api/rooms/recommendations', [DiscoveryController::class, 'publicRecommendations']);
+$router->get('/api/rooms/compare', [DiscoveryController::class, 'compare']);
 $router->get('/api/rooms/{id:\d+}', [RoomController::class, 'show']);
 $router->get('/api/rooms/{id:\d+}/calendar', [RoomController::class, 'calendar']);
 $router->get('/api/rooms/{id:\d+}/rates', [RoomController::class, 'rates']);
@@ -174,6 +182,24 @@ $router->patch('/api/bookings/{id:\d+}/status', [BookingController::class, 'upda
 $router->post('/api/bookings/{id:\d+}/reschedule', [BookingController::class, 'reschedule'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
 $router->post('/api/bookings/{id:\d+}/cancel', [BookingController::class, 'cancel'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
 $router->post('/api/bookings/{id:\d+}/payments', [BookingController::class, 'pay'], [new AuthMiddleware(), new RoleMiddleware('customer')]);
+$router->post('/api/bookings/{id:\d+}/refunds', [BookingController::class, 'refund'], [new AuthMiddleware()]);
+$router->post('/api/payments/sandbox/callback', [BookingController::class, 'sandboxCallback']);
+
+// --- Loyalty, Host Returning Benefits & Customer Discovery (Voucher-Free) ---
+$customerMiddlewares = [new AuthMiddleware(), new RoleMiddleware('customer')];
+$router->get('/api/customer/loyalty', [PromotionController::class, 'customerLoyaltySummary'], $customerMiddlewares);
+$router->get('/api/customer/favorites', [DiscoveryController::class, 'listFavorites'], $customerMiddlewares);
+$router->post('/api/customer/favorites/{room_id:\d+}', [DiscoveryController::class, 'addFavorite'], $customerMiddlewares);
+$router->delete('/api/customer/favorites/{room_id:\d+}', [DiscoveryController::class, 'removeFavorite'], $customerMiddlewares);
+$router->post('/api/booking-drafts', [BookingDraftController::class, 'create'], $customerMiddlewares);
+$router->get('/api/booking-drafts/{draft_id:[a-f0-9]+}', [BookingDraftController::class, 'show'], $customerMiddlewares);
+$router->get('/api/customer/previously-booked-rooms', [DiscoveryController::class, 'previouslyBookedRooms'], $customerMiddlewares);
+$router->get('/api/customer/recommendations', [DiscoveryController::class, 'personalizedRecommendations'], $customerMiddlewares);
+
+$router->get('/api/host/loyalty', [PromotionController::class, 'hostLoyaltyIndex'], $hostMiddlewares);
+$router->get('/api/host/promotions', [PromotionController::class, 'hostLoyaltyIndex'], $hostMiddlewares);
+$router->post('/api/host/loyalty-policies', [PromotionController::class, 'hostCreateLoyaltyPolicy'], $hostMiddlewares);
+$router->patch('/api/host/loyalty-policies/{id:\d+}', [PromotionController::class, 'hostUpdateLoyaltyPolicy'], $hostMiddlewares);
 
 // --- Phase 8: Administration & Statistics Routes ---
 $adminMiddlewares = [new AuthMiddleware(), new RoleMiddleware('admin')];
@@ -191,6 +217,7 @@ $router->patch('/api/admin/legal-profiles/{id:\d+}/decision', [LegalContractCont
 $router->get('/api/admin/users', [AdminController::class, 'users'], $adminMiddlewares);
 $router->patch('/api/admin/users/{id:\d+}/status', [AdminController::class, 'updateUserStatus'], $adminMiddlewares);
 $router->patch('/api/admin/users/{id:\d+}/role', [AdminController::class, 'updateUserRole'], $adminMiddlewares);
+$router->delete('/api/admin/users/{id:\d+}', [AdminController::class, 'deleteUser'], $adminMiddlewares);
 $router->get('/api/admin/statistics', [AdminController::class, 'statistics'], $adminMiddlewares);
 
 $router->get('/api/host/statistics', [HostController::class, 'statistics'], $hostMiddlewares);
@@ -200,7 +227,17 @@ $router->get('/api/host/rooms/{id:\\d+}/rates', [HostController::class, 'roomRat
 $router->get('/api/host/equipments', [HostController::class, 'equipments'], $hostMiddlewares);
 $router->get('/api/host/calendar', [HostController::class, 'calendar'], $hostMiddlewares);
 $router->get('/api/host/reports/series', [HostController::class, 'reportSeries'], $hostMiddlewares);
+$router->get('/api/host/reports/summary', [HostController::class, 'reportSummary'], $hostMiddlewares);
+$router->get('/api/host/insights/summary', [HostInsightController::class, 'summary'], $hostMiddlewares);
+$router->get('/api/host/insights/conversations', [HostInsightController::class, 'listConversations'], $hostMiddlewares);
+$router->post('/api/host/insights/conversations', [HostInsightController::class, 'createConversation'], $hostMiddlewares);
+$router->get('/api/host/insights/conversations/{id:[a-f0-9-]+}', [HostInsightController::class, 'showConversation'], $hostMiddlewares);
+$router->post('/api/host/insights/conversations/{id:[a-f0-9-]+}/messages', [HostInsightController::class, 'askQuestion'], $hostMiddlewares);
 $router->get('/api/host/overview', [HostController::class, 'overview'], $hostMiddlewares);
+$router->get('/api/host/finance/summary', [HostFinanceController::class, 'summary'], $hostMiddlewares);
+$router->get('/api/host/finance/transactions', [HostFinanceController::class, 'transactions'], $hostMiddlewares);
+$router->get('/api/host/finance/transactions/{id:\d+}', [HostFinanceController::class, 'transactionDetail'], $hostMiddlewares);
+$router->get('/api/host/finance/refunds', [HostFinanceController::class, 'refunds'], $hostMiddlewares);
 
 $router->get('/api/admin/roles', [AdminController::class, 'roles'], $adminMiddlewares);
 $router->get('/api/admin/studios', [AdminController::class, 'studios'], $adminMiddlewares);
@@ -214,7 +251,13 @@ $router->get('/api/admin/audit-logs', [AdminController::class, 'auditLogs'], $ad
 $router->get('/api/admin/refund-exceptions', [AdminController::class, 'refundExceptions'], $adminMiddlewares);
 $router->get('/api/admin/refund-exceptions/{id:\\d+}', [AdminController::class, 'refundException'], $adminMiddlewares);
 $router->post('/api/admin/refund-exceptions/{id:\\d+}/actions', [AdminController::class, 'refundExceptionAction'], $adminMiddlewares);
+$router->get('/api/admin/overview', [AdminController::class, 'overview'], $adminMiddlewares);
 $router->get('/api/admin/reports/series', [AdminController::class, 'reportSeries'], $adminMiddlewares);
+$router->get('/api/admin/reports/summary', [AdminController::class, 'reportSummary'], $adminMiddlewares);
+$router->get('/api/admin/loyalty', [PromotionController::class, 'adminLoyaltyOverview'], $adminMiddlewares);
+$router->get('/api/admin/promotions', [PromotionController::class, 'adminLoyaltyOverview'], $adminMiddlewares);
+$router->patch('/api/admin/loyalty/settings', [PromotionController::class, 'adminUpdateSettings'], $adminMiddlewares);
+$router->patch('/api/admin/loyalty/tiers/{code:[A-Za-z0-9_]+}', [PromotionController::class, 'adminUpdateTier'], $adminMiddlewares);
 
 // Test-only identity probes used by the integration suites. Never register them in production.
 $appEnv = $_ENV['APP_ENV'] ?? getenv('APP_ENV') ?: 'production';

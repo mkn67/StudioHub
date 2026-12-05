@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace App\Modules\Booking;
 
 use App\Core\ApiResponse;
+use App\Core\Db;
 use App\Core\Request;
+use App\Modules\Auth\JwtService;
+use App\Modules\Auth\TokenRevocationRepository;
 use App\Modules\Booking\AvailabilityService;
 use App\Modules\Booking\BookingService;
 use App\Modules\Booking\PaymentService;
@@ -33,7 +36,8 @@ class BookingController
     public function checkAvailability(Request $request): void
     {
         $body = $request->json();
-        $result = $this->availabilityService->evaluate($body, false);
+        $optionalCustomerId = $this->resolveOptionalCustomerId($request);
+        $result = $this->availabilityService->evaluate($body, false, null, $optionalCustomerId);
 
         ApiResponse::ok([
             'available'  => true,
@@ -57,8 +61,31 @@ class BookingController
                 'overtime_per_30m' => (int) $result['policy']['overtime_per_30m'],
                 'refund_tiers' => array_values($result['policy']['refund_tiers']),
             ],
-            'pricing'    => $result['pricing'],
+            'pricing'           => $result['pricing'],
+            'eligible_benefits' => $result['eligible_benefits'] ?? null,
         ], 'Phòng và thiết bị khả dụng');
+    }
+
+    private function resolveOptionalCustomerId(Request $request): ?int
+    {
+        $token = $request->bearerToken();
+        if ($token === null || trim($token) === '') {
+            return null;
+        }
+        try {
+            $claims = (new JwtService())->verify($token);
+            $userId = (int) ($claims['sub'] ?? 0);
+            $jti = $claims['jti'] ?? '';
+            if ($userId <= 0 || !is_string($jti) || $jti === '' || (new TokenRevocationRepository())->isRevoked($jti)) {
+                return null;
+            }
+            $stmt = Db::getConnection()->prepare("SELECT u.user_id FROM users u JOIN roles r ON r.role_id = u.role_id WHERE u.user_id = ? AND u.status = 'active' AND r.role_name = 'customer'");
+            $stmt->execute([$userId]);
+            $id = $stmt->fetchColumn();
+            return $id !== false ? (int) $id : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**
@@ -71,6 +98,11 @@ class BookingController
         $user = $request->getAttribute('user');
 
         $result = $this->bookingService->create($body, $user, $request->header('idempotency-key'));
+
+        if (!empty($result['idempotent_replay'])) {
+            ApiResponse::ok($result, 'Đơn đặt phòng đã được tạo trước đó');
+            return;
+        }
 
         ApiResponse::created($result, 'Đặt phòng thành công');
     }
@@ -158,9 +190,53 @@ class BookingController
         $id = (int) ($vars['id'] ?? $request->param('id') ?? 0);
         $body = $request->json();
         $user = $request->getAttribute('user');
+        $idempotencyKey = $request->header('idempotency-key');
 
-        $result = $this->paymentService->processSandboxPayment($id, $body, $user);
+        $result = $this->paymentService->processSandboxPayment($id, $body, $user, $idempotencyKey);
 
-        ApiResponse::created($result, 'Thanh toán thành công');
+        if (!empty($result['idempotent_replay'])) {
+            ApiResponse::ok($result, 'Giao dịch thanh toán đã được ghi nhận trước đó');
+            return;
+        }
+
+        $message = ($result['status'] ?? '') === 'pending'
+            ? 'Giao dịch thanh toán đang chờ xác nhận'
+            : (($result['status'] ?? '') === 'failed' ? 'Thanh toán mô phỏng thất bại' : 'Thanh toán thành công');
+        ApiResponse::created($result, $message);
+    }
+
+    /**
+     * POST /api/bookings/{id}/refunds
+     * Host/Admin manual full or partial refund simulation
+     */
+    public function refund(Request $request, array $vars = []): void
+    {
+        $id = (int) ($vars['id'] ?? $request->param('id') ?? 0);
+        $body = $request->json();
+        $user = $request->getAttribute('user');
+        $idempotencyKey = $request->header('idempotency-key');
+
+        $result = $this->bookingService->manualRefund($id, $body, $user, $idempotencyKey);
+
+        if (!empty($result['idempotent_replay'])) {
+            ApiResponse::ok($result, 'Giao dịch hoàn tiền đã được xử lý trước đó');
+            return;
+        }
+
+        ApiResponse::created($result, 'Hoàn tiền thành công');
+    }
+
+    /**
+     * POST /api/payments/sandbox/callback
+     * Sandbox webhook/callback endpoint with idempotency & late-payment recovery
+     */
+    public function sandboxCallback(Request $request): void
+    {
+        $body = $request->json();
+        $signature = $request->header('x-payment-signature');
+        $idempotencyKey = $request->header('idempotency-key');
+
+        $result = $this->paymentService->handleSandboxCallback($body, $signature, $idempotencyKey);
+        ApiResponse::ok($result, !empty($result['idempotent_replay']) ? 'Callback đã được xử lý trước đó' : 'Đã xử lý callback thanh toán');
     }
 }

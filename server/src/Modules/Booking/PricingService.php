@@ -192,16 +192,105 @@ class PricingService
         $bookingType = in_array($rateUnit, ['week', 'month'], true) ? 'long_term' : 'short_term';
 
         return [
-            'booking_type'     => $bookingType,
-            'rate_unit'        => $rateUnit,
-            'rental_units'     => $rentalUnits,
-            'room_unit_price'  => $roomUnitPrice,
-            'room_amount'      => $roomAmount,
-            'equipment_amount' => $equipmentTotal,
-            'total_amount'     => $totalAmount,
-            'deposit_amount'   => $depositAmount,
-            'equipments'       => $calculatedEquipments,
+            'booking_type'            => $bookingType,
+            'rate_unit'               => $rateUnit,
+            'rental_units'            => $rentalUnits,
+            'room_unit_price'         => $roomUnitPrice,
+            'room_amount'             => $roomAmount,
+            'equipment_amount'        => $equipmentTotal,
+            'original_amount'         => $totalAmount,
+            'discount_amount'         => 0,
+            'discount_type'           => null,
+            'discount_funding_source' => null,
+            'membership_tier'         => null,
+            'host_loyalty_policy_id'  => null,
+            'discount_label'          => null,
+            'total_amount'            => $totalAmount,
+            'deposit_amount'          => $depositAmount,
+            'remaining_amount'        => max(0, $totalAmount - $depositAmount),
+            'equipments'              => $calculatedEquipments,
         ];
+    }
+
+    /**
+     * Centralized discount application preserving integer VND rounding, minimum payable floor,
+     * and deposit/remaining balance consistency against the final payable total.
+     *
+     * @param array<string, mixed> $basePricing Output of PricingService::calculate()
+     * @param array{
+     *     discount_type: string,
+     *     calc_type: 'fixed'|'percentage',
+     *     discount_value: int|float,
+     *     max_discount_amount?: int|null,
+     *     funding_source: 'platform'|'host',
+     *     membership_tier?: string|null,
+     *     host_loyalty_policy_id?: int|null,
+     *     label?: string|null
+     * }|null $discountSpec
+     * @return array<string, mixed>
+     */
+    public static function applyDiscount(
+        array $basePricing,
+        ?array $discountSpec,
+        float $depositRate = 0.30,
+        int $minPayableAmount = 10000
+    ): array {
+        $originalAmount = (int) ($basePricing['original_amount'] ?? $basePricing['total_amount'] ?? 0);
+        $eligibleSubtotal = (int) ($basePricing['room_amount'] ?? 0);
+
+        if ($discountSpec === null) {
+            $depositAmount = (int) round($originalAmount * $depositRate);
+            return array_merge($basePricing, [
+                'original_amount'         => $originalAmount,
+                'discount_amount'         => 0,
+                'discount_type'           => null,
+                'discount_funding_source' => null,
+                'membership_tier'         => null,
+                'host_loyalty_policy_id'  => null,
+                'discount_label'          => null,
+                'total_amount'            => $originalAmount,
+                'deposit_amount'          => $depositAmount,
+                'remaining_amount'        => max(0, $originalAmount - $depositAmount),
+            ]);
+        }
+
+        $calcType = (string) ($discountSpec['calc_type'] ?? 'fixed');
+        $rawValue = (float) ($discountSpec['discount_value'] ?? 0);
+        $maxCap = isset($discountSpec['max_discount_amount']) && is_numeric($discountSpec['max_discount_amount'])
+            ? (int) $discountSpec['max_discount_amount']
+            : null;
+
+        if ($calcType === 'percentage') {
+            $rawDiscount = (int) floor(($eligibleSubtotal * $rawValue) / 100.0);
+        } else {
+            $rawDiscount = (int) round($rawValue);
+        }
+
+        if ($maxCap !== null && $maxCap > 0) {
+            $rawDiscount = min($rawDiscount, $maxCap);
+        }
+
+        $rawDiscount = max(0, min($rawDiscount, $eligibleSubtotal));
+        $floor = $originalAmount >= $minPayableAmount ? $minPayableAmount : $originalAmount;
+        $maxAllowedFromTotal = max(0, $originalAmount - $floor);
+        $finalDiscount = min($rawDiscount, $maxAllowedFromTotal);
+
+        $finalPayable = max(0, $originalAmount - $finalDiscount);
+        $depositAmount = (int) round($finalPayable * $depositRate);
+        $remainingAmount = max(0, $finalPayable - $depositAmount);
+
+        return array_merge($basePricing, [
+            'original_amount'         => $originalAmount,
+            'discount_amount'         => $finalDiscount,
+            'discount_type'           => (string) $discountSpec['discount_type'],
+            'discount_funding_source' => (string) $discountSpec['funding_source'],
+            'membership_tier'         => $discountSpec['membership_tier'] ?? null,
+            'host_loyalty_policy_id'  => isset($discountSpec['host_loyalty_policy_id']) ? (int) $discountSpec['host_loyalty_policy_id'] : null,
+            'discount_label'          => $discountSpec['label'] ?? null,
+            'total_amount'            => $finalPayable,
+            'deposit_amount'          => $depositAmount,
+            'remaining_amount'        => $remainingAmount,
+        ]);
     }
 }
 

@@ -44,6 +44,13 @@ class BookingRepository
                 room_unit_price,
                 room_amount,
                 equipment_amount,
+                original_amount,
+                discount_amount,
+                discount_type,
+                discount_funding_source,
+                host_loyalty_policy_id,
+                membership_tier_snapshot,
+                discount_snapshot,
                 total_amount,
                 deposit_amount,
                 customer_name,
@@ -71,6 +78,13 @@ class BookingRepository
                 :room_unit_price,
                 :room_amount,
                 :equipment_amount,
+                :original_amount,
+                :discount_amount,
+                :discount_type,
+                :discount_funding_source,
+                :host_loyalty_policy_id,
+                :membership_tier_snapshot,
+                :discount_snapshot,
                 :total_amount,
                 :deposit_amount,
                 :customer_name,
@@ -86,32 +100,39 @@ class BookingRepository
         ");
 
         $stmt->execute([
-            'booking_code'     => $data['booking_code'],
-            'room_id'          => $data['room_id'],
-            'customer_id'      => $data['customer_id'],
-            'rate_id'          => $data['rate_id'],
-            'booking_type'     => $data['booking_type'],
-            'start_time'       => $data['start_time'],
-            'end_time'         => $data['end_time'],
-            'busy_start'       => $data['busy_start'],
-            'busy_end'         => $data['busy_end'],
-            'party_size'       => $data['party_size'],
-            'rate_unit'        => $data['rate_unit'],
-            'rental_units'     => $data['rental_units'],
-            'room_unit_price'  => $data['room_unit_price'],
-            'room_amount'      => $data['room_amount'],
-            'equipment_amount' => $data['equipment_amount'],
-            'total_amount'     => $data['total_amount'],
-            'deposit_amount'   => $data['deposit_amount'],
-            'customer_name'    => $data['customer_name'],
-            'customer_phone'   => $data['customer_phone'],
-            'customer_email'   => $data['customer_email'],
-            'note'             => $data['note'] ?? null,
-            'status'           => $data['status'] ?? 'pending',
-            'expires_at'       => $data['expires_at'],
-            'policy_snapshot' => $data['policy_snapshot'] ?? null,
-            'request_key'     => $data['request_key'] ?? null,
-            'request_hash'    => $data['request_hash'] ?? null,
+            'booking_code'             => $data['booking_code'],
+            'room_id'                  => $data['room_id'],
+            'customer_id'              => $data['customer_id'],
+            'rate_id'                  => $data['rate_id'],
+            'booking_type'             => $data['booking_type'],
+            'start_time'               => $data['start_time'],
+            'end_time'                 => $data['end_time'],
+            'busy_start'               => $data['busy_start'],
+            'busy_end'                 => $data['busy_end'],
+            'party_size'               => $data['party_size'],
+            'rate_unit'                => $data['rate_unit'],
+            'rental_units'             => $data['rental_units'],
+            'room_unit_price'          => $data['room_unit_price'],
+            'room_amount'              => $data['room_amount'],
+            'equipment_amount'         => $data['equipment_amount'],
+            'original_amount'          => $data['original_amount'] ?? $data['total_amount'],
+            'discount_amount'          => $data['discount_amount'] ?? 0,
+            'discount_type'            => $data['discount_type'] ?? null,
+            'discount_funding_source'  => $data['discount_funding_source'] ?? null,
+            'host_loyalty_policy_id'   => $data['host_loyalty_policy_id'] ?? null,
+            'membership_tier_snapshot' => $data['membership_tier_snapshot'] ?? null,
+            'discount_snapshot'        => $data['discount_snapshot'] ?? null,
+            'total_amount'             => $data['total_amount'],
+            'deposit_amount'           => $data['deposit_amount'],
+            'customer_name'            => $data['customer_name'],
+            'customer_phone'           => $data['customer_phone'],
+            'customer_email'           => $data['customer_email'],
+            'note'                     => $data['note'] ?? null,
+            'status'                   => $data['status'] ?? 'pending',
+            'expires_at'               => $data['expires_at'],
+            'policy_snapshot'          => $data['policy_snapshot'] ?? null,
+            'request_key'              => $data['request_key'] ?? null,
+            'request_hash'             => $data['request_hash'] ?? null,
         ]);
 
         return (int) $db->lastInsertId();
@@ -341,11 +362,40 @@ class BookingRepository
 
     public function updatePaymentStatus(int $bookingId, string $status, ?PDO $pdo = null): void
     {
-        if (!in_array($status, ['unpaid', 'deposit_paid', 'paid', 'refund_pending', 'partially_refunded', 'refunded'], true)) {
+        if (!in_array($status, ['unpaid', 'pending', 'deposit_paid', 'partially_paid', 'paid', 'failed', 'refund_pending', 'partially_refunded', 'refunded'], true)) {
             throw new \InvalidArgumentException('Invalid booking payment status');
         }
         $db = $pdo ?? $this->pdo;
         $db->prepare('UPDATE bookings SET payment_status=?, updated_at=NOW() WHERE booking_id=?')->execute([$status, $bookingId]);
+    }
+
+    public function updateBookingPaymentStatus(int $bookingId, string $paymentStatus, ?PDO $pdo = null): void
+    {
+        $this->updatePaymentStatus($bookingId, $paymentStatus, $pdo);
+    }
+
+    public function lockRoomForUpdate(int $roomId, PDO $pdo): void
+    {
+        $stmt = $pdo->prepare('SELECT room_id FROM rooms WHERE room_id = ? FOR UPDATE');
+        $stmt->execute([$roomId]);
+        $stmt->fetchColumn();
+    }
+
+    public function hasRoomOverlap(
+        int $roomId,
+        string $busyStart,
+        string $busyEnd,
+        int $excludeBookingId,
+        PDO $pdo
+    ): bool {
+        $stmt = $pdo->prepare(
+            "SELECT 1 FROM bookings "
+            . "WHERE room_id = ? AND booking_id <> ? "
+            . "AND (status IN ('confirmed','checked_in') OR (status = 'pending' AND expires_at > NOW())) "
+            . "AND busy_start < ? AND busy_end > ? LIMIT 1"
+        );
+        $stmt->execute([$roomId, $excludeBookingId, $busyEnd, $busyStart]);
+        return $stmt->fetchColumn() !== false;
     }
 
     /**
@@ -358,6 +408,9 @@ class BookingRepository
     public function insertPayment(array $data, ?PDO $pdo = null): int
     {
         $db = $pdo ?? $this->pdo;
+        $txCode = (string) $data['transaction_code'];
+        $idempotencyKey = (string) ($data['idempotency_key'] ?? ('pmt-' . $data['booking_id'] . '-' . $data['payment_type'] . '-' . $txCode));
+
         $stmt = $db->prepare("
             INSERT INTO payments (
                 booking_id,
@@ -367,6 +420,9 @@ class BookingRepository
                 status,
                 transaction_code,
                 idempotency_key,
+                failure_reason,
+                expires_at,
+                callback_event_id,
                 paid_at
             ) VALUES (
                 :booking_id,
@@ -376,22 +432,104 @@ class BookingRepository
                 :status,
                 :transaction_code,
                 :idempotency_key,
+                :failure_reason,
+                :expires_at,
+                :callback_event_id,
                 :paid_at
             )
         ");
 
         $stmt->execute([
-            'booking_id'       => $data['booking_id'],
-            'payment_type'     => $data['payment_type'],
-            'payment_method'   => $data['payment_method'] ?? 'sandbox_qr',
-            'amount'           => $data['amount'],
-            'status'           => $data['status'] ?? 'success',
-            'transaction_code' => $data['transaction_code'],
-            'idempotency_key'  => $data['idempotency_key'] ?? ('pmt-' . $data['booking_id'] . '-' . $data['payment_type'] . '-' . $data['transaction_code']),
-            'paid_at'          => $data['paid_at'] ?? date('Y-m-d H:i:s'),
+            'booking_id'        => $data['booking_id'],
+            'payment_type'      => $data['payment_type'],
+            'payment_method'    => $data['payment_method'] ?? 'sandbox_qr',
+            'amount'            => $data['amount'],
+            'status'            => $data['status'] ?? 'success',
+            'transaction_code'  => $txCode,
+            'idempotency_key'   => $idempotencyKey,
+            'failure_reason'    => $data['failure_reason'] ?? null,
+            'expires_at'        => $data['expires_at'] ?? null,
+            'callback_event_id' => $data['callback_event_id'] ?? null,
+            'paid_at'           => $data['paid_at'] ?? date('Y-m-d H:i:s'),
         ]);
 
         return (int) $db->lastInsertId();
+    }
+
+    public function findPaymentByIdempotencyKey(string $idempotencyKey, PDO $pdo): ?array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1');
+        $stmt->execute([$idempotencyKey]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function findPaymentByCallbackEventId(string $eventId, PDO $pdo): ?array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM payments WHERE callback_event_id = ? LIMIT 1');
+        $stmt->execute([$eventId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function findPaymentByLookup(?int $paymentId, ?string $transactionCode, PDO $pdo): ?array
+    {
+        if ($paymentId !== null && $paymentId > 0) {
+            $stmt = $pdo->prepare(
+                'SELECT p.*, b.room_id FROM payments p JOIN bookings b ON b.booking_id = p.booking_id WHERE p.payment_id = ? LIMIT 1'
+            );
+            $stmt->execute([$paymentId]);
+        } elseif ($transactionCode !== null && $transactionCode !== '') {
+            $stmt = $pdo->prepare(
+                'SELECT p.*, b.room_id FROM payments p JOIN bookings b ON b.booking_id = p.booking_id WHERE p.transaction_code = ? LIMIT 1'
+            );
+            $stmt->execute([$transactionCode]);
+        } else {
+            return null;
+        }
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function findPaymentByIdForUpdate(int $paymentId, PDO $pdo): ?array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM payments WHERE payment_id = ? FOR UPDATE');
+        $stmt->execute([$paymentId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function updatePaymentResult(
+        int $paymentId,
+        string $status,
+        ?string $failureReason,
+        ?string $callbackEventId,
+        ?string $paidAt,
+        PDO $pdo
+    ): void {
+        $stmt = $pdo->prepare(
+            'UPDATE payments SET status = ?, failure_reason = ?, callback_event_id = COALESCE(?, callback_event_id), paid_at = COALESCE(?, paid_at) WHERE payment_id = ?'
+        );
+        $stmt->execute([$status, $failureReason, $callbackEventId, $paidAt, $paymentId]);
+    }
+
+    public function expireDuePendingPayments(int $bookingId, PDO $pdo): int
+    {
+        $stmt = $pdo->prepare(
+            "UPDATE payments SET status = 'failed', failure_reason = 'payment_timeout' "
+            . "WHERE booking_id = ? AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <= NOW()"
+        );
+        $stmt->execute([$bookingId]);
+        return $stmt->rowCount();
+    }
+
+    public function failPendingPaymentsForTerminatedBooking(int $bookingId, string $reason, PDO $pdo): int
+    {
+        $stmt = $pdo->prepare(
+            "UPDATE payments SET status = 'failed', failure_reason = ? WHERE booking_id = ? AND status = 'pending'"
+        );
+        $stmt->execute([$reason, $bookingId]);
+        return $stmt->rowCount();
     }
 
     /**
@@ -430,6 +568,57 @@ class BookingRepository
         ");
         $stmt->execute([$bookingId]);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function getRefundsForBooking(int $bookingId, ?PDO $pdo = null): array
+    {
+        $db = $pdo ?? $this->pdo;
+        $stmt = $db->prepare("
+            SELECT br.*, p.payment_type, p.transaction_code AS payment_transaction_code
+            FROM booking_refunds br
+            JOIN payments p ON p.payment_id = br.payment_id
+            WHERE br.booking_id = ?
+            ORDER BY br.created_at ASC, br.refund_id ASC
+        ");
+        $stmt->execute([$bookingId]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function getRefundsForPayment(int $paymentId, PDO $pdo): array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM booking_refunds WHERE payment_id = ? ORDER BY refund_id ASC FOR UPDATE');
+        $stmt->execute([$paymentId]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function findRefundByIdempotencyKey(string $idempotencyKey, PDO $pdo): ?array
+    {
+        $stmt = $pdo->prepare('SELECT * FROM booking_refunds WHERE idempotency_key = ? LIMIT 1');
+        $stmt->execute([$idempotencyKey]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function insertRefund(array $data, PDO $pdo): int
+    {
+        $stmt = $pdo->prepare(
+            "INSERT INTO booking_refunds ("
+            . "payment_id, booking_id, amount, status, refund_type, reason, initiated_by, notes, transaction_code, idempotency_key"
+            . ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        );
+        $stmt->execute([
+            $data['payment_id'],
+            $data['booking_id'],
+            $data['amount'],
+            $data['status'] ?? 'success',
+            $data['refund_type'] ?? 'full',
+            $data['reason'],
+            $data['initiated_by'] ?? null,
+            $data['notes'] ?? null,
+            $data['transaction_code'],
+            $data['idempotency_key'],
+        ]);
+        return (int) $pdo->lastInsertId();
     }
 
     /**

@@ -100,3 +100,33 @@ test('normal grounded room summary retains conditions with compact Markdown and 
     foreach(['**Thông tin cơ bản**','**Giá thuê tham khảo**','**Tiện ích nổi bật**','**Lưu ý**','tối thiểu 2 đơn vị thuê','/rooms/12'] as $value)check(str_contains($r,$value));
     check(str_contains($r,'\\*\\*Tên\\*\\*'));check(!str_contains($r,'[click]'));
 });
+
+test('public_email projection and 5 Vietnamese contact fallback cases follow strict safety rules',function(){
+    // 1. Both phone + public_email (and ignore private host_email / email)
+    $roomBoth=publicContactRoom('0901234567',12,3);
+    $roomBoth['studio']['public_email']='studio@public.test';
+    $catalogBoth=new PublicCatalog(config(),new FakeTransport([apiResponse($roomBoth)]));
+    $cBoth=$catalogBoth->publicContact(12);
+    check($cBoth['publicPhone']==='0901234567');
+    check($cBoth['publicEmail']==='studio@public.test');
+    check(!str_contains(Util::json($cBoth),'private@example.test'));
+    check(!str_contains(Util::json($cBoth),'unapproved@example.test'));
+    $rBoth=StudioContactFallback::response(array_merge(['reason'=>'insufficient_verified_information','status'=>'available'],$cBoth));
+    check($rBoth['text']==='Tôi chưa có thông tin, bạn hãy liên hệ với Studio qua SĐT: 0901234567 hoặc email: studio@public.test.');
+
+    // 2. Phone-only
+    $rPhone=StudioContactFallback::response(['reason'=>'insufficient_verified_information','status'=>'available','studioId'=>3,'studioName'=>'Studio công khai','roomId'=>12,'publicPhone'=>'0901234567','publicEmail'=>null]);
+    check($rPhone['text']==='Tôi chưa có thông tin, bạn hãy liên hệ với Studio qua SĐT: 0901234567.');
+
+    // 3. Public-email-only
+    $rEmail=StudioContactFallback::response(['reason'=>'insufficient_verified_information','status'=>'available','studioId'=>3,'studioName'=>'Studio công khai','roomId'=>12,'publicPhone'=>null,'publicEmail'=>'studio@public.test']);
+    check($rEmail['text']==='Tôi chưa có thông tin, bạn hãy liên hệ với Studio qua email: studio@public.test.');
+
+    // 4. Missing contact info
+    $rMissing=StudioContactFallback::response(['reason'=>'insufficient_verified_information','status'=>'missing','studioId'=>3,'studioName'=>'Studio công khai','roomId'=>12,'publicPhone'=>null,'publicEmail'=>null]);
+    check(str_contains($rMissing['text'],'chưa có thông tin liên hệ công khai'));
+
+    // 5. Ambiguous Studio
+    $rAmb=StudioContactFallback::response(['reason'=>'insufficient_verified_information','status'=>'ambiguous','studioId'=>null,'studioName'=>null,'roomId'=>null,'publicPhone'=>null,'publicEmail'=>null]);
+    check(str_contains($rAmb['text'],'Studio hoặc phòng'));
+});

@@ -78,7 +78,7 @@ class AuthMiddleware
         // Always reload user from DB on every protected request to enforce current status & role
         $pdo = Db::getConnection();
         $stmt = $pdo->prepare('
-            SELECT u.user_id, u.role_id, r.role_name AS role, u.full_name, u.email, u.phone, u.status
+            SELECT u.user_id, u.role_id, r.role_name AS role, u.full_name, u.email, u.phone, u.status, u.token_valid_after
             FROM users u
             JOIN roles r ON u.role_id = r.role_id
             WHERE u.user_id = ?
@@ -102,6 +102,21 @@ class AuthMiddleware
             );
         }
 
+        if ($user['status'] === 'deactivated') {
+            throw new ApiException(
+                403,
+                'account_deactivated',
+                'Tài khoản này đã bị vô hiệu hóa',
+                [
+                    [
+                        'field'   => 'status',
+                        'code'    => 'account_deactivated',
+                        'message' => 'Tài khoản đã bị quản trị viên vô hiệu hóa và thu hồi phiên đăng nhập',
+                    ]
+                ]
+            );
+        }
+
         if ($user['status'] === 'locked') {
             throw new ApiException(
                 403,
@@ -116,6 +131,17 @@ class AuthMiddleware
                 ]
             );
         }
+
+        if (!empty($user['token_valid_after'])) {
+            $validAfter = strtotime((string) $user['token_valid_after']);
+            $iat = isset($claims['iat']) ? (int) $claims['iat'] : 0;
+            if ($validAfter !== false && $iat <= $validAfter) {
+                throw new ApiException(401, 'unauthorized', 'Phiên đăng nhập đã bị thu hồi', [
+                    ['field' => 'token', 'code' => 'token_revoked', 'message' => 'Đăng nhập lại để tiếp tục'],
+                ]);
+            }
+        }
+        unset($user['token_valid_after']);
 
         // Attach live user to request attributes
         $request->setAttribute('user', $user);

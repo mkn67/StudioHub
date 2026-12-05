@@ -2,7 +2,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
-import { ChevronDown, LogOut, UserRound, CalendarDays } from "lucide-react";
+import { ChevronDown, LogOut, UserRound, CalendarDays, Award, Heart, Scale } from "lucide-react";
 import { useApiSession } from "@/components/api-session";
 import { customerInitials } from "./profile-data";
 import "./customer.css";
@@ -33,6 +33,9 @@ export function CustomerAccountMenu() {
     {open && <div className="customer-account-menu" role="menu" id={id} aria-label="Tài khoản khách hàng">
       <div className="customer-menu-identity" role="presentation"><strong>{user.full_name}</strong><span>Khách hàng</span></div>
       <Link role="menuitem" tabIndex={-1} href="/profile" onClick={() => setOpen(false)}><UserRound size={18}/>Hồ sơ của tôi</Link>
+      <Link role="menuitem" tabIndex={-1} href="/profile/loyalty" onClick={() => setOpen(false)}><Award size={18}/>Hạng thành viên &amp; Điểm</Link>
+      <Link role="menuitem" tabIndex={-1} href="/favorites" onClick={() => setOpen(false)}><Heart size={18}/>Phòng đã lưu</Link>
+      <Link role="menuitem" tabIndex={-1} href="/compare" onClick={() => setOpen(false)}><Scale size={18}/>So sánh phòng</Link>
       <Link role="menuitem" tabIndex={-1} href="/my-bookings" onClick={() => setOpen(false)}><CalendarDays size={18}/>Đơn thuê của tôi</Link>
       <button role="menuitem" tabIndex={-1} onClick={async () => { setOpen(false); await logout(); router.push("/"); }}><LogOut size={18}/>Đăng xuất</button>
     </div>}

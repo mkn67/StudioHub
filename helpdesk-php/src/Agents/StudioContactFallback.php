@@ -58,13 +58,28 @@ final class StudioContactFallback
 
     public static function response(array $contact): array
     {
-        $text = "**Liên hệ Studio để được hỗ trợ**\n\n";
-        if ($contact['status'] === 'ambiguous') $text .= 'Bạn muốn liên hệ Studio hoặc phòng nào? Vui lòng chọn một phòng để mình tra đúng liên hệ công khai.';
-        else {
+        if ($contact['status'] === 'ambiguous') {
+            $text = "**Liên hệ Studio để được hỗ trợ**\n\nBạn muốn liên hệ Studio hoặc phòng nào? Vui lòng chọn một phòng để mình tra đúng liên hệ công khai.";
+        } elseif ($contact['status'] === 'missing') {
+            $text = "**Liên hệ Studio để được hỗ trợ**\n\n";
             $text .= $contact['reason'] === 'explicit_contact_request'
                 ? 'Bạn có thể liên hệ trực tiếp với Studio qua thông tin công khai bên dưới.'
-                : 'Hiện tại mình chưa có đủ thông tin để trả lời chính xác câu hỏi của bạn. Bạn vui lòng liên hệ trực tiếp với Studio để được hỗ trợ thêm.';
-            if ($contact['status'] === 'missing') $text .= "\n\nHiện chưa có thông tin liên hệ công khai của Studio. Bạn có thể xem trang chi tiết phòng.";
+                : 'Tôi chưa có thông tin chi tiết cho nội dung này.';
+            $text .= "\n\nHiện chưa có thông tin liên hệ công khai của Studio. Bạn có thể xem trang chi tiết phòng hoặc gửi phiếu hỗ trợ.";
+        } elseif ($contact['reason'] === 'explicit_contact_request') {
+            $text = "**Liên hệ Studio để được hỗ trợ**\n\nBạn có thể liên hệ trực tiếp với Studio qua thông tin công khai bên dưới.";
+        } else {
+            $phone = $contact['publicPhone'] ?? null;
+            $email = $contact['publicEmail'] ?? null;
+            if ($phone && $email) {
+                $text = "Tôi chưa có thông tin, bạn hãy liên hệ với Studio qua SĐT: {$phone} hoặc email: {$email}.";
+            } elseif ($phone) {
+                $text = "Tôi chưa có thông tin, bạn hãy liên hệ với Studio qua SĐT: {$phone}.";
+            } elseif ($email) {
+                $text = "Tôi chưa có thông tin, bạn hãy liên hệ với Studio qua email: {$email}.";
+            } else {
+                $text = "Hiện chưa có thông tin liên hệ công khai của Studio.";
+            }
         }
         return array_replace(AgentOrchestrator::base($text, 'answered'), ['answerKind'=>'studio_contact_fallback',
             'reasonCode'=>$contact['reason'], 'contactFallback'=>$contact]);

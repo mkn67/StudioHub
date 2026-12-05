@@ -111,6 +111,32 @@ final class QueryPreParser
             $hints['compare_intent'] = true;
         }
 
+        // 8. Date & time hints in Asia/Ho_Chi_Minh for Chat-to-Checkout
+        $tz = new \DateTimeZone('Asia/Ho_Chi_Minh');
+        $now = new \DateTimeImmutable('now', $tz);
+        if (str_contains($norm, 'ngay mai')) {
+            $hints['date'] = $now->modify('+1 day')->format('Y-m-d');
+        } elseif (str_contains($norm, 'ngay kia')) {
+            $hints['date'] = $now->modify('+2 days')->format('Y-m-d');
+        } elseif (str_contains($norm, 'hom nay')) {
+            $hints['date'] = $now->format('Y-m-d');
+        } elseif (preg_match('/\b(\d{1,2})[\/-](\d{1,2})(?:[\/-](\d{4}))?\b/', $norm, $dm)) {
+            $year = !empty($dm[3]) ? (int) $dm[3] : (int) $now->format('Y');
+            if (checkdate((int) $dm[2], (int) $dm[1], $year)) {
+                $hints['date'] = sprintf('%04d-%02d-%02d', $year, (int) $dm[2], (int) $dm[1]);
+            }
+        }
+        if (preg_match('/\b(?:tu\s+)?(\d{1,2})(?:h|:(\d{2}))\s*(?:den|-|toi)\s*(\d{1,2})(?:h|:(\d{2}))\b/', $norm, $tm)) {
+            $sh = (int) $tm[1];
+            $sm = isset($tm[2]) && $tm[2] !== '' ? (int) $tm[2] : 0;
+            $eh = (int) $tm[3];
+            $em = isset($tm[4]) && $tm[4] !== '' ? (int) $tm[4] : 0;
+            if ($sh >= 0 && $sh <= 23 && $eh <= 24 && ($eh > $sh || ($eh === $sh && $em > $sm))) {
+                $hints['start_hhmm'] = sprintf('%02d:%02d:00', $sh, $sm);
+                $hints['end_hhmm'] = sprintf('%02d:%02d:00', $eh, $em);
+            }
+        }
+
         return $hints;
     }
 
