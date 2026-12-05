@@ -716,12 +716,15 @@ final class AgentService
 
         $room = $obj(
             [
-                'roomId'      => $s(20),
-                'name'        => $s(150),
-                'capacity'    => ['type' => 'integer', 'minimum' => 0],
-                'description' => ['type' => 'string', 'maxLength' => 400],
-                'basePrice'=>['type'=>'integer','minimum'=>0],
-                'rateUnit'=>['type'=>'string','enum'=>['hour','session','half_day','day','week','month']],
+                'roomId'       => $s(20),
+                'name'         => $s(150),
+                'capacity'     => ['type' => 'integer', 'minimum' => 0],
+                'description'  => ['type' => 'string', 'maxLength' => 400],
+                'basePrice'    => ['type'=>'integer','minimum'=>0],
+                'rateUnit'     => ['type'=>'string','enum'=>['hour','session','half_day','day','week','month']],
+                'thumbnailUrl' => $s(255),
+                'studioName'   => $s(150),
+                'district'     => $s(100),
             ],
             ['roomId', 'name', 'capacity', 'description'],
         );
@@ -999,12 +1002,27 @@ final class AgentService
      */
     private static function roomCard(array $item): array
     {
-        return [
+        $card = [
             'kind'        => 'room',
             'title'       => $item['name'],
             'roomId'      => $item['roomId'],
             'description' => (isset($item['basePrice'])?'Giá cơ bản '.number_format($item['basePrice'],0,',','.').' VND/'.Util::rentalUnitLabel($item['rateUnit']).'. ':'').'Sức chứa ' . $item['capacity'] . ' người. ' . $item['description'],
+            'capacity'    => (int) $item['capacity'],
         ];
+        if (!empty($item['thumbnailUrl'])) {
+            $card['imageUrl'] = $item['thumbnailUrl'];
+        }
+        if (!empty($item['studioName'])) {
+            $card['studioName'] = $item['studioName'];
+        }
+        if (!empty($item['district'])) {
+            $card['district'] = $item['district'];
+        }
+        if (isset($item['basePrice'], $item['rateUnit'])) {
+            $card['hourlyPrice'] = (int) $item['basePrice'];
+            $card['rateUnit'] = (string) $item['rateUnit'];
+        }
+        return $card;
     }
 
     private static function rememberRoom(array &$evidence,array $item,bool $select=false): void

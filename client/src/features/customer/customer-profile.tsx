@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, UserRound, MapPin, ShieldCheck, CalendarDays, LockKeyhole, Check } from "lucide-react";
+import { ArrowUpRight, UserRound, MapPin, ShieldCheck, CalendarDays, LockKeyhole, Check, Award, Heart } from "lucide-react";
 import { useApiSession } from "@/components/api-session";
 import { useApiAction } from "@/components/api-ui";
 import { apiRequest } from "@/services/api/client";
@@ -38,7 +38,7 @@ function ProfileCenter({ user, refresh }: { user: ApiUser; refresh: () => Promis
     <div className="customer-profile-layout">
       <aside className="customer-profile-aside">
         <div className="customer-profile-summary">{user.avatar_url ? <HostImage src={user.avatar_url} alt={user.full_name}/> : <span className="customer-avatar" aria-hidden="true">{customerInitials(user.full_name)}</span>}<span className="customer-role">Khách hàng</span><h2>{user.full_name}</h2><p>{user.email}</p>{user.status === "active" && <span className="customer-status"><span/>Tài khoản đang hoạt động</span>}</div>
-        <nav className="customer-profile-links" aria-label="Tài khoản của tôi"><a href="#personal-information" aria-current="location"><UserRound size={18}/>Thông tin cá nhân</a><a href="#contact-address"><MapPin size={18}/>Địa chỉ liên hệ</a><a href="#identity-information"><ShieldCheck size={18}/>Xác minh danh tính</a><Link href="/my-bookings"><CalendarDays size={18}/>Đơn thuê của tôi<ArrowUpRight size={16}/></Link></nav>
+        <nav className="customer-profile-links" aria-label="Tài khoản của tôi"><a href="#personal-information" aria-current="location"><UserRound size={18}/>Thông tin cá nhân</a><a href="#contact-address"><MapPin size={18}/>Địa chỉ liên hệ</a><a href="#identity-information"><ShieldCheck size={18}/>Xác minh danh tính</a><Link href="/profile/loyalty"><Award size={18}/>Hạng thành viên &amp; Điểm thưởng<ArrowUpRight size={16}/></Link><Link href="/favorites"><Heart size={18}/>Phòng đã lưu<ArrowUpRight size={16}/></Link><Link href="/my-bookings"><CalendarDays size={18}/>Đơn thuê của tôi<ArrowUpRight size={16}/></Link></nav>
         <p className="customer-aside-note"><LockKeyhole size={18}/>Thông tin tài khoản chỉ hiển thị trong phiên đăng nhập của bạn.</p>
       </aside>
       <form className="customer-profile-form" onSubmit={event => {

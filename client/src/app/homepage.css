@@ -97,7 +97,14 @@ body:has(.hero) .home-hero .hero-search {
   box-shadow: 0 14px 36px rgba(32, 50, 62, .16);
 }
 body:has(.hero) .home-hero .hero-search label { padding: 0 16px; min-width: 0; }
-body:has(.hero) .home-hero .hero-search--live { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) auto; }
+body:has(.hero) .home-hero .hero-search--live { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1.1fr) auto; }
+.home-hero .hero-search-location { display: flex; flex-direction: column; justify-content: center; padding: 0 16px; min-width: 0; border-right: 0; border-radius: 12px; transition: background var(--motion-fast); }
+.home-hero .hero-search-location > label { padding: 0; font-family: inherit; font-size: 12px; font-weight: 700; color: #40535e; border: 0; }
+.home-hero .hero-search-location .location-autocomplete { margin-top: 9px; }
+.home-hero .hero-search-location .location-autocomplete-field,
+.home-hero .hero-search-location .location-autocomplete-field:focus-within { border: 0; background: transparent; min-height: 36px; padding: 0; box-shadow: none; }
+.home-hero .hero-search-location:focus-within { background: #e6f6fa; }
+.home-hero .hero-search-location:focus-within > label { color: var(--brand-text); }
 body:has(.hero) .home-hero .hero-search label:focus-within { background: #f3f8f7; border-radius: 12px; }
 body:has(.hero) .home-hero .hero-search label > span { font-family: inherit; font-size: 11px; color: var(--muted); }
 body:has(.hero) .home-hero .hero-search label > span + span { display: block; margin-top: 9px; font-size: 13px; letter-spacing: 0; text-transform: none; }
@@ -199,5 +206,6 @@ body:has(.hero) .home-hero .hero-caption > span { background: rgba(255,255,255,.
 @media (max-width: 900px) { body:has(.hero) .home-hero .hero-search { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); } }
 @media (max-width: 640px) {
  body:has(.hero) .home-hero .hero-search { grid-template-columns: minmax(0, 1fr); }
- body:has(.hero) .home-hero .hero-search label { border-right: 0; border-bottom: 1px solid var(--line); }
+ body:has(.hero) .home-hero .hero-search label,
+ .home-hero .hero-search-location { padding: 10px 8px; border-right: 0; border-bottom: 1px solid var(--line); }
 }

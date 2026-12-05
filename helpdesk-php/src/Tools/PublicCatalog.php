@@ -208,6 +208,21 @@ final class PublicCatalog
             if(!is_array($rate) || !is_int($rate['unit_price']??null) || $rate['unit_price']<0 || !in_array($rate['rate_unit']??null,['hour','session','half_day','day','week','month'],true))throw new Failure('invalid_catalog_response',502);
             $item['basePrice']=$rate['unit_price'];$item['rateUnit']=$rate['rate_unit'];
         }
+        if (is_string($r['thumbnail_url'] ?? null)) {
+            $thumb = trim($r['thumbnail_url']);
+            if ($thumb !== '' && mb_strlen($thumb) <= 255 && str_starts_with($thumb, '/') && !str_starts_with($thumb, '//')) {
+                $item['thumbnailUrl'] = $thumb;
+            }
+        }
+        $studio = $r['studio'] ?? null;
+        if (is_array($studio)) {
+            if (is_string($studio['name'] ?? null) && trim($studio['name']) !== '') {
+                $item['studioName'] = mb_substr(trim($studio['name']), 0, 150);
+            }
+            if (is_string($studio['district'] ?? null) && trim($studio['district']) !== '') {
+                $item['district'] = mb_substr(trim($studio['district']), 0, 100);
+            }
+        }
         return $item;
     }
     public function resolve(string $query): array
@@ -248,13 +263,16 @@ final class PublicCatalog
             || !is_string($studio['name'] ?? null) || trim($studio['name']) === '') {
             throw new Failure('invalid_catalog_response', 502);
         }
-        // Only studios.phone is published business contact. Never use host_* or users.*.
+        // Only studios.phone and studios.public_email are published business contact. Never use host_* or users.*.
         $raw = $studio['phone'] ?? null;
         $phone = is_string($raw) && preg_match('/^\+?[0-9 ().-]{8,30}$/D', $raw)
             ? preg_replace('/[ ().-]/', '', $raw) : null;
         if ($phone !== null && !preg_match('/^\+?[0-9]{8,15}$/D', $phone)) $phone = null;
+        $rawEmail = $studio['public_email'] ?? null;
+        $publicEmail = is_string($rawEmail) && trim($rawEmail) !== '' && mb_strlen(trim($rawEmail)) <= 254 && filter_var(trim($rawEmail), FILTER_VALIDATE_EMAIL)
+            ? trim($rawEmail) : null;
         return ['studioId'=>$data['studio_id'], 'studioName'=>mb_substr($studio['name'],0,150),
-            'roomId'=>$roomId, 'publicPhone'=>$phone, 'publicEmail'=>null];
+            'roomId'=>$roomId, 'publicPhone'=>$phone, 'publicEmail'=>$publicEmail];
     }
     public function facts(int $id): array
     {

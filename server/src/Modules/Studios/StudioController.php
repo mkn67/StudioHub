@@ -42,12 +42,17 @@ class StudioController
         $body = $req->body();
 
         Validator::assertValid($body, [
-            'name'     => 'required|min:3|max:150',
-            'address'  => 'required|min:3|max:255',
-            'district' => 'required|min:2|max:100',
-            'city'     => 'required|min:2|max:100',
-            'phone'    => 'required|min:9|max:20',
+            'name'         => 'required|min:3|max:150',
+            'address'      => 'required|min:3|max:255',
+            'district'     => 'required|min:2|max:100',
+            'city'         => 'required|min:2|max:100',
+            'phone'        => 'required|min:9|max:20',
+            'public_email' => 'email|max:150',
         ]);
+        if (array_key_exists('public_email', $body)) {
+            $email = is_string($body['public_email']) ? trim($body['public_email']) : '';
+            $body['public_email'] = $email !== '' ? strtolower($email) : null;
+        }
 
         $body['host_id'] = (int) $user['user_id'];
         $studioId = $this->studioRepo->create($body);
@@ -73,13 +78,18 @@ class StudioController
         }
 
         Validator::assertValid($body, [
-            'name'     => 'min:3|max:150',
-            'address'  => 'min:3|max:255',
-            'district' => 'min:2|max:100',
-            'city'     => 'min:2|max:100',
-            'phone'    => 'min:9|max:20',
-            'status'   => 'in:active,inactive',
+            'name'         => 'min:3|max:150',
+            'address'      => 'min:3|max:255',
+            'district'     => 'min:2|max:100',
+            'city'         => 'min:2|max:100',
+            'phone'        => 'min:9|max:20',
+            'public_email' => 'email|max:150',
+            'status'       => 'in:active,inactive',
         ]);
+        if (array_key_exists('public_email', $body)) {
+            $email = is_string($body['public_email']) ? trim($body['public_email']) : '';
+            $body['public_email'] = $email !== '' ? strtolower($email) : null;
+        }
 
         $this->studioRepo->update($studioId, $body);
         $updated = $this->studioRepo->findById($studioId);

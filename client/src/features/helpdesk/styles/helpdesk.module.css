@@ -42,7 +42,15 @@
 .roomCard:focus-visible { outline:3px solid var(--brand); outline-offset:3px; }
 .roomCard p { margin:4px 0 8px; }
 .roomCardAction { display:inline-flex; gap:5px; color:var(--brand-text); font-size:12px; font-weight:700; }
+.roomCardThumb { display:block; width:100%; height:96px; object-fit:cover; border-radius:var(--radius-control); margin-bottom:8px; border:1px solid var(--line); }
+.roomCardMeta { display:block; margin-top:2px; font-size:11px; color:var(--muted); }
+.draftCard { border-color:var(--brand); background:var(--surface); border-radius:var(--radius-control); }
+.draftNotice { display:block; margin-top:6px; font-size:11px; color:var(--muted); line-height:1.4; }
+.draftCta { display:inline-flex; align-items:center; justify-content:center; gap:6px; margin-top:10px; padding:7px 12px; border-radius:var(--radius-control); background:var(--brand); color:var(--inverse); text-decoration:none; font-size:12px; font-weight:700; }
+.draftCta:hover { background:var(--brand-hover); }
 .card dl { margin:6px 0 0; }.card dt { font-weight:700; }.card dd { margin:0 0 4px; }
+:global(html[data-compare-bar="true"]) .widget { --helpdesk-bottom:var(--compare-bar-clear,116px); }
+:global(html[data-compare-bar="true"]) .widget.aboveBooking { --helpdesk-bottom:calc(var(--compare-bar-clear,116px) + 76px); }
 .suggestions { display:flex; flex-wrap:wrap; gap:5px; padding:6px 10px; border-top:1px solid var(--line); flex-shrink:0; scrollbar-width:thin; }
 .suggestions button { display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; min-height:30px; border:1px solid var(--line); padding:4px 9px; background:var(--surface); color:var(--brand-text); font-size:11px; line-height:1.3; border-radius:14px; transition:background .12s; }
 .suggestions button:hover { background:var(--brand-soft); }.suggestions button:active { background:var(--surface-blue); }
@@ -69,6 +77,8 @@
 @media (max-width:639px) {
   .widget { --helpdesk-bottom:20px; }
   .aboveBooking { --helpdesk-bottom:110px; }
+  :global(html[data-compare-bar="true"]) .widget { --helpdesk-bottom:var(--compare-bar-clear,200px); }
+  :global(html[data-compare-bar="true"]) .widget.aboveBooking { --helpdesk-bottom:calc(var(--compare-bar-clear,200px) + 76px); }
   .launcher { right:calc(16px + env(safe-area-inset-right)); height:44px; padding:0 14px 0 12px; gap:6px; }
   .launcherTag { font-size:12px; }
   .panel { inset:var(--helpdesk-top,12px) 12px auto; width:calc(100vw - 24px); max-width:none; height:calc(var(--helpdesk-height,100dvh) - 24px - env(safe-area-inset-bottom)); box-shadow:3px 3px 0 var(--ink); }

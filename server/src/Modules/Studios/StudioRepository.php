@@ -62,8 +62,8 @@ class StudioRepository
     public function create(array $data): int
     {
         $stmt = $this->pdo->prepare('
-            INSERT INTO studios (host_id, name, description, address, district, city, phone, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO studios (host_id, name, description, address, district, city, phone, public_email, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ');
         $stmt->execute([
             $data['host_id'],
@@ -73,6 +73,7 @@ class StudioRepository
             $data['district'],
             $data['city'],
             $data['phone'],
+            $data['public_email'] ?? null,
             $data['status'] ?? 'active',
         ]);
         $studioId = (int) $this->pdo->lastInsertId();
@@ -93,7 +94,7 @@ class StudioRepository
         $fields = [];
         $params = [];
 
-        $allowedFields = ['name', 'description', 'address', 'district', 'city', 'phone', 'status'];
+        $allowedFields = ['name', 'description', 'address', 'district', 'city', 'phone', 'public_email', 'status'];
         foreach ($allowedFields as $field) {
             if (array_key_exists($field, $data)) {
                 $fields[] = "{$field} = ?";

@@ -22,13 +22,15 @@ import { effectivePricingPlans } from "@/domain/featured-pricing";
 import { RoomEditorialContent } from "@/features/pricing/components/RoomEditorialContent";
 import { money, localDate, atDate } from "@/domain/models";
 import { backendEnabled } from "@/services/api/client";
+import { useApiSession } from "./api-session";
 import { useResource } from "@/services/api/use-resource";
-import type { ApiRoom } from "@/services/api/contracts";
-import { unitLabels } from "@/services/api/contracts";
+import type { ApiRoom, RecommendedRoom } from "@/services/api/contracts";
+import { unitLabels, bookingLabels } from "@/services/api/contracts";
 import { ApiImage } from "@/features/marketplace/backend-pages";
 import { ApiMessage } from "./api-ui";
 import { RoomListingCard, RoomListingSkeleton } from "@/features/marketplace/RoomListingCard";
 import { RoomSearchAutocomplete } from "@/features/marketplace/RoomSearchAutocomplete";
+import { LocationAutocomplete } from "@/features/marketplace/LocationAutocomplete";
 import {
   roomRate,
   studioFor,
@@ -54,11 +56,28 @@ function categoryPhoto(category: string): string {
 }
 
 export function Home() {
+  const apiSession = useApiSession();
+  const isCustomer = backendEnabled && apiSession.user?.role === "customer";
   const catalog = useResource<{ space_type_id: number; name: string; description?: string | null; category?: string | null }[]>(backendEnabled ? "/api/space-types" : null);
   const featured = useResource<{ items: ApiRoom[] }>(backendEnabled ? "/api/rooms?limit=3" : null);
+  const recommended = useResource<{ items: RecommendedRoom[] }>(
+    backendEnabled
+      ? isCustomer
+        ? "/api/customer/recommendations?limit=6"
+        : "/api/rooms/recommendations?limit=6"
+      : null
+  );
+  const featuredIds = new Set((featured.data?.items ?? []).map(item => item.room_id));
+  const distinctRecommendations = (recommended.data?.items ?? [])
+    .filter(item => isCustomer || !featuredIds.has(item.room_id))
+    .slice(0, 3);
+  const previousBookings = useResource<{ items: RecommendedRoom[] }>(
+    isCustomer ? "/api/customer/previously-booked-rooms?limit=3" : null
+  );
   const { state } = useStore(),
     router = useRouter();
   const [location, setLocation] = useState(""),
+    [district, setDistrict] = useState(""),
     [category, setCategory] = useState(""),
     [date, setDate] = useState("");
   const categoryCopy: Record<string, string> = {
@@ -118,6 +137,7 @@ export function Home() {
               e.preventDefault();
               const p = new URLSearchParams();
               if (location) p.set(backendEnabled ? "keyword" : "location", location);
+              if (district && backendEnabled) p.set("district", district);
               if (category) p.set(backendEnabled ? "space_type_id" : "category", category);
               if (date && !backendEnabled) p.set("date", date);
               startSearch(() => router.push("/rooms?" + p.toString()));
@@ -125,7 +145,7 @@ export function Home() {
           >
             <label>
               <span>Studio / Phòng</span>
-              {backendEnabled ? <RoomSearchAutocomplete value={location} onChange={setLocation} types={catalog.data ?? []} placeholder={'Thử "lookbook", "podcast", "Quận 3"...'}/> : <select
+              {backendEnabled ? <RoomSearchAutocomplete value={location} onChange={setLocation} types={catalog.data ?? []} placeholder={'Thử "lookbook", "podcast"...'}/> : <select
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
               >
@@ -147,7 +167,10 @@ export function Home() {
                 ))}
               </select>
             </label>
-            {!backendEnabled && <label>
+            {backendEnabled ? <div className="hero-search-location">
+              <label htmlFor="home-district-input">Khu vực</label>
+              <LocationAutocomplete id="home-district-input" name="district" value={district} onChange={setDistrict} placeholder="Ví dụ: Quận 3, Thảo Điền" ariaLabel="Chọn khu vực tìm Studio"/>
+            </div> : <label>
               <span>Ngày thuê</span>
               <input
                 aria-label="Ngày thuê"
@@ -170,7 +193,6 @@ export function Home() {
       <section className="section container home-categories" aria-labelledby="home-categories-title">
         <div className="section-head">
           <div>
-            <span className="home-section-eyebrow">Khám phá theo nhu cầu</span>
             <h2 id="home-categories-title">Các loại Studio phổ biến</h2>
           </div>
           <p className="muted">
@@ -210,7 +232,6 @@ export function Home() {
       <section className="section container">
         <div className="section-head">
           <div>
-            <span className="home-section-eyebrow">Phòng đang mở đặt lịch</span>
             <h2>Không gian nổi bật</h2>
             <p className="muted">
               {backendEnabled ? "Xem giá, tiện ích và chọn phòng phù hợp với buổi sáng tạo của bạn." : "Những phòng Studio trong bộ dữ liệu minh họa."}
@@ -224,7 +245,7 @@ export function Home() {
           {backendEnabled ? <>
             {featured.loading && Array.from({ length: 3 }, (_, index) => <RoomListingSkeleton compact key={index}/>)}
             {featured.error && <div className="room-listing-error"><ApiMessage error={featured.error || catalog.error}/><button className="btn secondary" type="button" onClick={featured.reload}>Thử tải lại</button></div>}
-            {featured.data?.items.map(room => <RoomListingCard key={room.room_id} room={{
+            {featured.data?.items.map(room => <RoomListingCard key={room.room_id} roomId={room.room_id} room={{
               href: `/rooms/${room.room_id}`, image: <ApiImage src={room.thumbnail_url} alt={room.name}/>, title: room.name,
               studio: room.studio.name, district: room.studio.district, type: room.primary_space_type?.name ?? "Studio sáng tạo",
               details: `${room.area} m² · Tối đa ${room.capacity} người`,
@@ -251,6 +272,54 @@ export function Home() {
           })}
         </div>
       </section>
+      {backendEnabled && previousBookings.data && previousBookings.data.items.length > 0 && (
+        <section className="section container" aria-labelledby="home-previous-bookings">
+          <div className="section-head">
+            <div>
+              <h2 id="home-previous-bookings">Không gian bạn từng đặt</h2>
+              <p className="muted">Mở lại nhanh phòng quen để kiểm tra lịch trống và đặt tiếp.</p>
+            </div>
+            <Link className="text-link" href="/favorites">
+              Phòng đã lưu &amp; lịch sử <ArrowRight size={18} />
+            </Link>
+          </div>
+          <div className="featured-grid home-featured-grid">
+            {previousBookings.data.items.map(room => <RoomListingCard key={`prev-${room.room_id}`} roomId={room.room_id} room={{
+              href: `/rooms/${room.room_id}`, image: <ApiImage src={room.thumbnail_url} alt={room.name}/>, title: room.name,
+              studio: room.studio.name, district: room.studio.district, type: room.primary_space_type?.name ?? "Studio sáng tạo",
+              details: `${room.area} m² · Tối đa ${room.capacity} người`,
+              ...(room.review_summary && room.review_summary.review_count > 0 ? { rating: { average: room.review_summary.average_rating, count: room.review_summary.review_count } } : {}),
+              amenities: (room.amenities ?? []).map(item => item.name),
+              price: room.display_rate ? `${money(room.display_rate.unit_price)} / ${unitLabels[room.display_rate.rate_unit] ?? room.display_rate.rate_unit}` : "Xem bảng giá",
+              badge: room.booking_history?.bookings_count ? `Đã đặt ${room.booking_history.bookings_count} lần · ${bookingLabels[room.booking_history.last_booking_status ?? ""] ?? "Đã thuê"}` : undefined,
+            }} />)}
+          </div>
+        </section>
+      )}
+      {backendEnabled && distinctRecommendations.length > 0 && (
+        <section className="section container" aria-labelledby="home-recommended-title">
+          <div className="section-head">
+            <div>
+              <h2 id="home-recommended-title">{isCustomer ? "Gợi ý dành riêng cho bạn" : "Phòng gợi ý sẵn sàng"}</h2>
+              <p className="muted">{isCustomer ? "Dựa trên nhu cầu, phòng bạn quan tâm và đánh giá thực tế." : "Thêm những không gian đang mở đặt lịch và được đánh giá cao tại StudioHub."}</p>
+            </div>
+            <Link className="text-link" href="/rooms">
+              Xem thêm phòng <ArrowRight size={18} />
+            </Link>
+          </div>
+          <div className="featured-grid home-featured-grid">
+            {distinctRecommendations.map(room => <RoomListingCard key={`rec-${room.room_id}`} roomId={room.room_id} room={{
+              href: `/rooms/${room.room_id}`, image: <ApiImage src={room.thumbnail_url} alt={room.name}/>, title: room.name,
+              studio: room.studio.name, district: room.studio.district, type: room.primary_space_type?.name ?? "Studio sáng tạo",
+              details: `${room.area} m² · Tối đa ${room.capacity} người`,
+              ...(room.review_summary && room.review_summary.review_count > 0 ? { rating: { average: room.review_summary.average_rating, count: room.review_summary.review_count } } : {}),
+              amenities: (room.amenities ?? []).map(item => item.name),
+              price: room.display_rate ? `${money(room.display_rate.unit_price)} / ${unitLabels[room.display_rate.rate_unit] ?? room.display_rate.rate_unit}` : "Xem bảng giá",
+              badge: room.recommendation_reasons?.[0],
+            }} />)}
+          </div>
+        </section>
+      )}
       <section className="how-section">
         <div className="container how-grid">
           <div className="home-campus">

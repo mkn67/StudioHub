@@ -36,8 +36,76 @@ export function validateHelpdeskResponse(value: unknown): HelpdeskResponse {
   if (value.cards !== undefined) {
     if (!Array.isArray(value.cards) || value.cards.length > 5) throw new HelpdeskApiError("invalid_response", "Thẻ kết quả không hợp lệ.");
     response.cards = value.cards.map((card): HelpdeskCard => {
-      if (!record(card) || card.kind !== "room" || !string(card.title, 200) || !string(card.roomId, 30) || !string(card.description, 600)) throw new HelpdeskApiError("invalid_response", "Thẻ kết quả không hợp lệ.");
-      return { kind: "room", title: card.title, roomId: card.roomId, description: card.description };
+      if (!record(card) || !string(card.title, 200)) throw new HelpdeskApiError("invalid_response", "Thẻ kết quả không hợp lệ.");
+      if (card.kind === "room") {
+        if (!string(card.roomId, 30) || !string(card.description, 600)) {
+          throw new HelpdeskApiError("invalid_response", "Thẻ phòng không hợp lệ.");
+        }
+        const roomCard: Extract<HelpdeskCard, { kind: "room" }> = {
+          kind: "room",
+          title: card.title,
+          roomId: card.roomId,
+          description: card.description,
+        };
+        if (string(card.imageUrl, 500) && (/^\/[^\s]*$/.test(card.imageUrl) || /^https?:\/\//i.test(card.imageUrl))) {
+          roomCard.imageUrl = card.imageUrl;
+        }
+        if (string(card.studioName, 160)) roomCard.studioName = card.studioName;
+        if (string(card.district, 120)) roomCard.district = card.district;
+        if (typeof card.capacity === "number" && Number.isFinite(card.capacity) && card.capacity > 0) roomCard.capacity = Math.trunc(card.capacity);
+        if (typeof card.hourlyPrice === "number" && Number.isFinite(card.hourlyPrice) && card.hourlyPrice >= 0) roomCard.hourlyPrice = Math.trunc(card.hourlyPrice);
+        if (string(card.rateUnit, 30)) roomCard.rateUnit = card.rateUnit;
+        return roomCard;
+      }
+      if (card.kind === "booking_draft") {
+        const rawRoomId = typeof card.roomId === "number" && Number.isInteger(card.roomId) && card.roomId > 0
+          ? String(card.roomId)
+          : (string(card.roomId, 30) && /^[1-9]\d*$/.test(card.roomId) ? card.roomId : "");
+        const draftId = string(card.draftId, 80) && /^[a-f0-9]{32,64}$/.test(card.draftId) ? card.draftId : "";
+        const deepLink = string(card.deepLink, 180) && /^\/rooms\/[1-9]\d*\/book\?draftId=[a-f0-9]{32,64}$/.test(card.deepLink)
+          ? card.deepLink
+          : "";
+        if (
+          !rawRoomId ||
+          !draftId ||
+          !deepLink ||
+          !string(card.roomName, 160) ||
+          !string(card.startTime, 40) ||
+          !string(card.endTime, 40) ||
+          typeof card.partySize !== "number" ||
+          !Number.isFinite(card.partySize) ||
+          card.partySize < 1 ||
+          typeof card.estimatedTotal !== "number" ||
+          !Number.isFinite(card.estimatedTotal) ||
+          card.estimatedTotal < 0 ||
+          typeof card.depositAmount !== "number" ||
+          !Number.isFinite(card.depositAmount) ||
+          card.depositAmount < 0 ||
+          !string(card.expiresAt, 40) ||
+          !string(card.availabilityNotice, 240)
+        ) {
+          throw new HelpdeskApiError("invalid_response", "Thẻ bản nháp đặt phòng không hợp lệ.");
+        }
+        const draftCard: Extract<HelpdeskCard, { kind: "booking_draft" }> = {
+          kind: "booking_draft",
+          title: card.title,
+          draftId,
+          roomId: rawRoomId,
+          roomName: card.roomName,
+          startTime: card.startTime,
+          endTime: card.endTime,
+          partySize: Math.trunc(card.partySize),
+          estimatedTotal: Math.trunc(card.estimatedTotal),
+          depositAmount: Math.trunc(card.depositAmount),
+          deepLink,
+          expiresAt: card.expiresAt,
+          availabilityNotice: card.availabilityNotice,
+        };
+        if (string(card.studioName, 160)) draftCard.studioName = card.studioName;
+        if (string(card.benefitLabel, 120)) draftCard.benefitLabel = card.benefitLabel;
+        return draftCard;
+      }
+      throw new HelpdeskApiError("invalid_response", "Thẻ kết quả không hợp lệ.");
     });
   }
   if (value.ticketProposal !== undefined) {

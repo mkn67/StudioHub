@@ -7,7 +7,9 @@ namespace App\Modules\Booking;
 use App\Core\Db;
 use App\Exceptions\ApiException;
 use App\Modules\Booking\BookingRepository;
+use App\Modules\Finance\HostFinanceService;
 use App\Modules\Notifications\NotificationService;
+use App\Modules\Promotions\LoyaltyService;
 use DateTimeImmutable;
 use PDO;
 use PDOException;
@@ -17,16 +19,22 @@ class BookingService
 {
     private AvailabilityService $availabilityService;
     private BookingRepository $bookingRepo;
+    private HostFinanceService $hostFinanceService;
+    private LoyaltyService $loyaltyService;
     private PDO $pdo;
 
     public function __construct(
         ?AvailabilityService $availabilityService = null,
         ?BookingRepository $bookingRepo = null,
-        ?PDO $pdo = null
+        ?PDO $pdo = null,
+        ?HostFinanceService $hostFinanceService = null,
+        ?LoyaltyService $loyaltyService = null
     ) {
         $this->pdo = $pdo ?? Db::getConnection();
         $this->availabilityService = $availabilityService ?? new AvailabilityService($this->pdo);
         $this->bookingRepo = $bookingRepo ?? new BookingRepository($this->pdo);
+        $this->hostFinanceService = $hostFinanceService ?? new HostFinanceService(null, $this->pdo);
+        $this->loyaltyService = $loyaltyService ?? new LoyaltyService(null, $this->pdo);
     }
 
     /**
@@ -86,6 +94,10 @@ class BookingService
         $partySize = isset($request['party_size']) && is_numeric($request['party_size'])
             ? (int) $request['party_size']
             : 1;
+        $draftId = isset($request['draft_id']) && is_string($request['draft_id']) ? trim($request['draft_id']) : '';
+        if ($draftId !== '' && !preg_match('/^[a-f0-9]{32,64}$/', $draftId)) {
+            throw new ApiException(400, 'invalid_draft_id', 'Mã bản nháp đặt phòng không hợp lệ');
+        }
 
         // Step 2-10: Execute in transaction with READ COMMITTED and deadlock retry (max 2 attempts)
         $attempts = 0;
@@ -121,12 +133,32 @@ class BookingService
                             throw new ApiException(409, 'idempotency_key_reused', 'Mã yêu cầu này đã được dùng cho một nội dung đặt phòng khác');
                         }
                         $this->pdo->commit();
-                        return $this->getBookingDetail((int) $previous['booking_id'], $authUser);
+                        $detail = $this->getBookingDetail((int) $previous['booking_id'], $authUser);
+                        $detail['idempotent_replay'] = true;
+                        return $detail;
                     }
                 }
 
-                // Steps 3 to 7: Evaluate booking with locking=true
-                $eval = $this->availabilityService->evaluate($request, true, $this->pdo);
+                if ($draftId !== '') {
+                    $draftRepo = new BookingDraftRepository($this->pdo);
+                    $lockedDraft = $draftRepo->findAndLockById($draftId, $this->pdo);
+                    if (!$lockedDraft) {
+                        throw new ApiException(404, 'draft_not_found', 'Không tìm thấy bản nháp đặt phòng');
+                    }
+                    if ((int) $lockedDraft['customer_id'] !== (int) $authUser['user_id']) {
+                        throw new ApiException(403, 'forbidden', 'Bạn không có quyền sử dụng bản nháp của tài khoản khác');
+                    }
+                    if ($lockedDraft['status'] === 'converted') {
+                        throw new ApiException(409, 'draft_already_converted', 'Bản nháp đặt phòng này đã được chuyển thành đơn đặt phòng trước đó');
+                    }
+                    if ($lockedDraft['status'] !== 'active' || strtotime((string) $lockedDraft['expires_at']) <= time()) {
+                        $draftRepo->markExpired($draftId, $this->pdo);
+                        throw new ApiException(410, 'draft_expired', 'Bản nháp đặt phòng đã hết hạn; vui lòng kiểm tra lại lịch trống và tạo mới.');
+                    }
+                }
+
+                // Steps 3 to 7: Evaluate booking with locking=true and authenticated customerId
+                $eval = $this->availabilityService->evaluate($request, true, $this->pdo, (int) $authUser['user_id']);
 
                 $pricing = $eval['pricing'];
                 $startDt = new DateTimeImmutable($eval['start_time']);
@@ -142,32 +174,47 @@ class BookingService
                 $tmpBookingCode = 'TMP-' . bin2hex(random_bytes(12));
 
                 $bookingData = [
-                    'booking_code'     => $tmpBookingCode,
-                    'room_id'          => $eval['room']['room_id'],
-                    'customer_id'      => $authUser['user_id'],
-                    'rate_id'          => $eval['rate']['rate_id'],
-                    'booking_type'     => $pricing['booking_type'],
-                    'start_time'       => $eval['start_time'],
-                    'end_time'         => $eval['end_time'],
-                    'busy_start'       => $eval['busy_start'],
-                    'busy_end'         => $eval['busy_end'],
-                    'party_size'       => $partySize,
-                    'rate_unit'        => $pricing['rate_unit'],
-                    'rental_units'     => $pricing['rental_units'],
-                    'room_unit_price'  => $pricing['room_unit_price'],
-                    'room_amount'      => $pricing['room_amount'],
-                    'equipment_amount' => $pricing['equipment_amount'],
-                    'total_amount'     => $pricing['total_amount'],
-                    'deposit_amount'   => $pricing['deposit_amount'],
-                    'customer_name'    => $customerName,
-                    'customer_phone'   => $customerPhone,
-                    'customer_email'   => $customerEmail,
-                    'note'             => $note,
-                    'status'           => 'pending',
-                    'expires_at'       => $expiresAt,
-                    'policy_snapshot' => json_encode($eval['policy'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
-                    'request_key'      => $idempotencyKey,
-                    'request_hash'     => $requestHash,
+                    'booking_code'             => $tmpBookingCode,
+                    'room_id'                  => $eval['room']['room_id'],
+                    'customer_id'              => $authUser['user_id'],
+                    'rate_id'                  => $eval['rate']['rate_id'],
+                    'booking_type'             => $pricing['booking_type'],
+                    'start_time'               => $eval['start_time'],
+                    'end_time'                 => $eval['end_time'],
+                    'busy_start'               => $eval['busy_start'],
+                    'busy_end'                 => $eval['busy_end'],
+                    'party_size'               => $partySize,
+                    'rate_unit'                => $pricing['rate_unit'],
+                    'rental_units'             => $pricing['rental_units'],
+                    'room_unit_price'          => $pricing['room_unit_price'],
+                    'room_amount'              => $pricing['room_amount'],
+                    'equipment_amount'         => $pricing['equipment_amount'],
+                    'original_amount'          => $pricing['original_amount'] ?? $pricing['total_amount'],
+                    'discount_amount'          => $pricing['discount_amount'] ?? 0,
+                    'discount_type'            => $pricing['discount_type'] ?? null,
+                    'discount_funding_source'  => $pricing['discount_funding_source'] ?? null,
+                    'host_loyalty_policy_id'   => $pricing['host_loyalty_policy_id'] ?? null,
+                    'membership_tier_snapshot' => $pricing['membership_tier'] ?? null,
+                    'discount_snapshot'        => !empty($pricing['discount_amount']) ? json_encode([
+                        'discount_type'           => $pricing['discount_type'],
+                        'discount_funding_source' => $pricing['discount_funding_source'],
+                        'membership_tier'         => $pricing['membership_tier'] ?? null,
+                        'host_loyalty_policy_id'  => $pricing['host_loyalty_policy_id'] ?? null,
+                        'discount_label'          => $pricing['discount_label'] ?? null,
+                        'original_amount'         => $pricing['original_amount'],
+                        'discount_amount'         => $pricing['discount_amount'],
+                    ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) : null,
+                    'total_amount'             => $pricing['total_amount'],
+                    'deposit_amount'           => $pricing['deposit_amount'],
+                    'customer_name'            => $customerName,
+                    'customer_phone'           => $customerPhone,
+                    'customer_email'           => $customerEmail,
+                    'note'                     => $note,
+                    'status'                   => 'pending',
+                    'expires_at'               => $expiresAt,
+                    'policy_snapshot'          => json_encode($eval['policy'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+                    'request_key'              => $idempotencyKey,
+                    'request_hash'             => $requestHash,
                 ];
 
                 // Insert bookings
@@ -196,6 +243,10 @@ class BookingService
                 $finalBookingCode = 'BK-' . $datePart . '-' . str_pad((string) $bookingId, 4, '0', STR_PAD_LEFT);
                 $this->bookingRepo->updateBookingCode($bookingId, $finalBookingCode, $this->pdo);
 
+                if ($draftId !== '') {
+                    (new BookingDraftRepository($this->pdo))->markConverted($draftId, $bookingId, $this->pdo);
+                }
+
                 // Step 9: Write audit_logs
                 $auditMetadata = [
                     'booking_id'       => $bookingId,
@@ -212,6 +263,7 @@ class BookingService
                     'status'           => 'pending',
                     'expires_at'       => $expiresAt,
                     'equipments_count' => count($detailsInserted),
+                    ...($draftId !== '' ? ['draft_id' => $draftId] : []),
                 ];
 
                 $this->bookingRepo->insertAuditLog(
@@ -245,34 +297,50 @@ class BookingService
                 $createdAt = (new DateTimeImmutable('now'))->format('Y-m-d H:i:s');
 
                 return [
-                    'booking_id'       => $bookingId,
-                    'booking_code'     => $finalBookingCode,
-                    'room_id'          => $eval['room']['room_id'],
-                    'room_name'        => $eval['room']['name'],
-                    'studio_id'        => (int) $eval['room']['studio_id'],
-                    'customer_id'      => $authUser['user_id'],
-                    'customer_name'    => $customerName,
-                    'customer_phone'   => $customerPhone,
-                    'customer_email'   => $customerEmail,
-                    'party_size'       => $partySize,
-                    'rate_id'          => $eval['rate']['rate_id'],
-                    'booking_type'     => $pricing['booking_type'],
-                    'rate_unit'        => $pricing['rate_unit'],
-                    'rental_units'     => $pricing['rental_units'],
-                    'room_unit_price'  => $pricing['room_unit_price'],
-                    'room_amount'      => $pricing['room_amount'],
-                    'equipment_amount' => $pricing['equipment_amount'],
-                    'total_amount'     => $pricing['total_amount'],
-                    'deposit_amount'   => $pricing['deposit_amount'],
-                    'start_time'       => $eval['start_time'],
-                    'end_time'         => $eval['end_time'],
-                    'busy_start'       => $eval['busy_start'],
-                    'busy_end'         => $eval['busy_end'],
-                    'note'             => $note,
-                    'status'           => 'pending',
-                    'expires_at'       => $expiresAt,
-                    'created_at'       => $createdAt,
-                    'equipments'       => $detailsInserted,
+                    'booking_id'              => $bookingId,
+                    'booking_code'            => $finalBookingCode,
+                    ...($draftId !== '' ? ['draft_id' => $draftId] : []),
+                    'room_id'                 => $eval['room']['room_id'],
+                    'room_name'               => $eval['room']['name'],
+                    'studio_id'               => (int) $eval['room']['studio_id'],
+                    'customer_id'             => $authUser['user_id'],
+                    'customer_name'           => $customerName,
+                    'customer_phone'          => $customerPhone,
+                    'customer_email'          => $customerEmail,
+                    'party_size'              => $partySize,
+                    'rate_id'                 => $eval['rate']['rate_id'],
+                    'booking_type'            => $pricing['booking_type'],
+                    'rate_unit'               => $pricing['rate_unit'],
+                    'rental_units'            => $pricing['rental_units'],
+                    'room_unit_price'         => $pricing['room_unit_price'],
+                    'room_amount'             => $pricing['room_amount'],
+                    'equipment_amount'        => $pricing['equipment_amount'],
+                    'original_amount'         => $pricing['original_amount'] ?? $pricing['total_amount'],
+                    'discount_amount'         => $pricing['discount_amount'] ?? 0,
+                    'discount_type'           => $pricing['discount_type'] ?? null,
+                    'discount_funding_source' => $pricing['discount_funding_source'] ?? null,
+                    'membership_tier'         => $pricing['membership_tier'] ?? null,
+                    'host_loyalty_policy_id'  => $pricing['host_loyalty_policy_id'] ?? null,
+                    'discount_label'          => $pricing['discount_label'] ?? null,
+                    'total_amount'            => $pricing['total_amount'],
+                    'deposit_amount'          => $pricing['deposit_amount'],
+                    'paid_total'              => 0,
+                    'refunded_total'          => 0,
+                    'remaining_amount'        => $pricing['total_amount'],
+                    'refundable_amount'       => 0,
+                    'start_time'              => $eval['start_time'],
+                    'end_time'                => $eval['end_time'],
+                    'busy_start'              => $eval['busy_start'],
+                    'busy_end'                => $eval['busy_end'],
+                    'note'                    => $note,
+                    'status'                  => 'pending',
+                    'payment_status'          => 'unpaid',
+                    'expires_at'              => $expiresAt,
+                    'created_at'              => $createdAt,
+                    'equipments'              => $detailsInserted,
+                    'payments'                => [],
+                    'refunds'                 => [],
+                    'idempotent_replay'       => false,
                 ];
             } catch (ApiException $e) {
                 if ($this->pdo->inTransaction()) {
@@ -386,7 +454,9 @@ class BookingService
             $this->bookingRepo->updateBookingStatus($bookingId, 'expired', null, null, $db);
             $releaseReservations = $db->prepare("UPDATE inventory_reservations SET status = 'released' WHERE booking_id = ? AND status = 'reserved'");
             $releaseReservations->execute([$bookingId]);
+            $this->bookingRepo->failPendingPaymentsForTerminatedBooking($bookingId, $reason, $db);
             $refundTotal = $this->recordSandboxRefunds($bookingId, 'booking_expired', $db);
+            $this->syncBookingPaymentStatus($bookingId, (int) round((float) $booking['total_amount']), $db);
 
             $this->bookingRepo->insertAuditLog(
                 null,
@@ -394,14 +464,14 @@ class BookingService
                 'bookings',
                 $bookingId,
                 [
-                    'from'          => 'pending',
-                    'to'            => 'expired',
-                    'reason'        => $reason,
-                    'paid_total'    => $paidTotal,
-                    'refund_due'    => 0,
+                    'from'           => 'pending',
+                    'to'             => 'expired',
+                    'reason'         => $reason,
+                    'paid_total'     => $paidTotal,
+                    'refund_due'     => $refundTotal,
                     'refunded_total' => $refundTotal,
-                    'refund_status' => 'sandbox_success',
-                    'payments'      => $paymentRecords,
+                    'refund_status'  => 'sandbox_success',
+                    'payments'       => $paymentRecords,
                 ],
                 $db
             );
@@ -540,23 +610,65 @@ class BookingService
             }
 
             $refundTotal = 0;
-            if (in_array($newStatus, ['rejected', 'cancelled'], true)) {
+            $createdRefunds = [];
+            if ($newStatus === BookingStateMachine::STATUS_COMPLETED) {
+                $this->hostFinanceService->settleCompletedBooking(
+                    (int) $booking['host_id'],
+                    (int) $booking['studio_id'],
+                    $bookingId,
+                    (int) $authUser['user_id'],
+                    $this->pdo
+                );
+                $subsidyAmount = (int) round((float) ($booking['discount_amount'] ?? 0));
+                $fundingSource = (string) ($booking['discount_funding_source'] ?? '');
+                if ($subsidyAmount > 0 && $fundingSource === 'platform') {
+                    $this->hostFinanceService->recordPlatformSubsidy(
+                        (int) $booking['host_id'],
+                        (int) $booking['studio_id'],
+                        $bookingId,
+                        $subsidyAmount,
+                        $fundingSource,
+                        (int) $authUser['user_id'],
+                        $this->pdo
+                    );
+                }
+                $this->loyaltyService->recordCompletedBookingEarning(
+                    $bookingId,
+                    (int) $booking['customer_id'],
+                    (int) $authUser['user_id'],
+                    $this->pdo
+                );
+            } elseif (in_array($newStatus, ['rejected', 'cancelled'], true)) {
                 $releaseReservations = $this->pdo->prepare("UPDATE inventory_reservations SET status = 'released' WHERE booking_id = ? AND status = 'reserved'");
                 $releaseReservations->execute([$bookingId]);
-                $refundTotal = $this->recordSandboxRefunds($bookingId, $newStatus === 'rejected' ? 'host_rejected' : 'host_cancelled', $this->pdo);
+                $this->bookingRepo->failPendingPaymentsForTerminatedBooking($bookingId, 'booking_terminated', $this->pdo);
+                $refundReason = $newStatus === 'rejected' ? 'host_rejected' : 'host_cancelled';
+                $refundTotal = $this->recordSandboxRefunds($bookingId, $refundReason, $this->pdo, (int) $authUser['user_id'], true, $createdRefunds);
+                if ($paidTotal > $refundTotal) {
+                    $this->hostFinanceService->settleForfeitedCancellation(
+                        (int) $booking['host_id'],
+                        (int) $booking['studio_id'],
+                        $bookingId,
+                        (int) $authUser['user_id'],
+                        $this->pdo
+                    );
+                }
+                $this->applyPostRefundAdjustments($booking, $createdRefunds, (int) $authUser['user_id'], $this->pdo);
             }
+
+            $this->syncBookingPaymentStatus($bookingId, (int) round((float) $booking['total_amount']), $this->pdo);
 
             // Audit log
             if (in_array($newStatus, ['rejected', 'cancelled'], true) && $paidTotal > 0) {
                 $auditMeta = [
-                    'from'          => $booking['status'],
-                    'to'            => $newStatus,
-                    'reason'        => $newStatus === 'rejected' ? 'host_rejected' : 'host_cancelled',
-                    'paid_total'    => $paidTotal,
-                    'refund_due'    => 0,
+                    'from'           => $booking['status'],
+                    'to'             => $newStatus,
+                    'reason'         => $newStatus === 'rejected' ? 'host_rejected' : 'host_cancelled',
+                    'paid_total'     => $paidTotal,
+                    'refund_due'     => $refundTotal,
                     'refunded_total' => $refundTotal,
-                    'refund_status' => 'sandbox_success',
-                    'payments'      => $paymentRecords,
+                    'refund_status'  => 'sandbox_success',
+                    'payments'       => $paymentRecords,
                 ];
             } else {
                 $auditMeta = [
@@ -671,7 +783,21 @@ class BookingService
             $this->bookingRepo->updateBookingStatus($bookingId, 'cancelled', null, null, $this->pdo);
             $releaseReservations = $this->pdo->prepare("UPDATE inventory_reservations SET status = 'released' WHERE booking_id = ? AND status = 'reserved'");
             $releaseReservations->execute([$bookingId]);
-            $refundTotal = $this->recordSandboxRefunds($bookingId, 'customer_cancelled', $this->pdo);
+            $this->bookingRepo->failPendingPaymentsForTerminatedBooking($bookingId, 'booking_cancelled', $this->pdo);
+            $createdRefunds = [];
+            $refundTotal = $this->recordSandboxRefunds($bookingId, 'customer_cancelled', $this->pdo, (int) $authUser['user_id'], true, $createdRefunds);
+
+            if ($paidTotal > $refundTotal) {
+                $this->hostFinanceService->settleForfeitedCancellation(
+                    (int) $booking['host_id'],
+                    (int) $booking['studio_id'],
+                    $bookingId,
+                    (int) $authUser['user_id'],
+                    $this->pdo
+                );
+            }
+            $this->syncBookingPaymentStatus($bookingId, (int) round((float) $booking['total_amount']), $this->pdo);
+            $this->applyPostRefundAdjustments($booking, $createdRefunds, (int) $authUser['user_id'], $this->pdo);
 
             $this->bookingRepo->insertAuditLog(
                 (int) $authUser['user_id'],
@@ -679,14 +805,14 @@ class BookingService
                 'bookings',
                 $bookingId,
                 [
-                    'from'          => $booking['status'],
-                    'to'            => 'cancelled',
-                    'reason'        => 'customer_cancelled',
-                    'paid_total'    => $paidTotal,
-                    'refund_due'    => 0,
+                    'from'           => $booking['status'],
+                    'to'             => 'cancelled',
+                    'reason'         => 'customer_cancelled',
+                    'paid_total'     => $paidTotal,
+                    'refund_due'     => $refundTotal,
                     'refunded_total' => $refundTotal,
-                    'refund_status' => 'sandbox_success',
-                    'payments'      => $paymentRecords,
+                    'refund_status'  => 'sandbox_success',
+                    'payments'       => $paymentRecords,
                 ],
                 $this->pdo
             );
@@ -864,6 +990,222 @@ class BookingService
      * @return array
      * @throws ApiException
      */
+    public function manualRefund(
+        int $bookingId,
+        array $input,
+        array $authUser,
+        ?string $headerIdempotencyKey = null
+    ): array {
+        $role = $authUser['role'] ?? '';
+        if (!in_array($role, ['host', 'admin'], true)) {
+            throw new ApiException(403, 'forbidden', 'Chỉ Host sở hữu hoặc Admin mới được thực hiện hoàn tiền');
+        }
+
+        $idempotencyKey = $this->normalizeOptionalIdempotencyKey(
+            $headerIdempotencyKey ?? (isset($input['idempotency_key']) ? (string) $input['idempotency_key'] : null)
+        );
+        if ($idempotencyKey === null) {
+            $idempotencyKey = 'mref-' . bin2hex(random_bytes(12));
+        }
+
+        $reason = trim((string) ($input['reason'] ?? 'manual_refund'));
+        if ($reason === '' || mb_strlen($reason) > 50) {
+            throw new ApiException(400, 'invalid_refund_reason', 'Lý do hoàn tiền hợp lệ từ 1-50 ký tự là bắt buộc');
+        }
+        $notes = isset($input['notes']) ? trim((string) $input['notes']) : null;
+        if ($notes !== null && mb_strlen($notes) > 255) {
+            $notes = mb_substr($notes, 0, 255);
+        }
+
+        $hasExplicitAmount = array_key_exists('amount', $input) && $input['amount'] !== null && $input['amount'] !== '';
+        $requestedAmount = null;
+        if ($hasExplicitAmount) {
+            $parsedAmount = filter_var($input['amount'], FILTER_VALIDATE_INT);
+            if ($parsedAmount === false || $parsedAmount <= 0) {
+                throw new ApiException(400, 'invalid_refund_amount', 'Số tiền hoàn phải là số nguyên dương VND');
+            }
+            $requestedAmount = (int) $parsedAmount;
+        }
+
+        return $this->runWithDeadlockRetry(function () use (
+            $bookingId,
+            $role,
+            $authUser,
+            $idempotencyKey,
+            $reason,
+            $notes,
+            $hasExplicitAmount,
+            $requestedAmount
+        ): array {
+            $this->pdo->exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+            $this->pdo->beginTransaction();
+
+            try {
+                $booking = $this->bookingRepo->findBookingByIdForUpdate($bookingId, $this->pdo);
+                if (!$booking) {
+                    throw new ApiException(404, 'booking_not_found', 'Đơn đặt phòng không tồn tại');
+                }
+
+                if ($role === 'host' && (int) $booking['host_id'] !== (int) $authUser['user_id']) {
+                    throw new ApiException(403, 'forbidden', 'Bạn không có quyền hoàn tiền cho đơn đặt phòng của Host khác');
+                }
+
+                $existingReplay = $this->findManualRefundReplay($bookingId, $idempotencyKey, $this->pdo);
+                if ($existingReplay !== null) {
+                    $replayAmount = array_sum(array_map(static fn(array $r): int => (int) round((float) $r['amount']), $existingReplay));
+                    $replayReason = (string) ($existingReplay[0]['reason'] ?? '');
+                    if (($hasExplicitAmount && $requestedAmount !== $replayAmount) || $reason !== $replayReason) {
+                        throw new ApiException(409, 'idempotency_key_conflict', 'Idempotency-Key hoàn tiền đã được dùng cho nội dung khác');
+                    }
+                    $this->pdo->commit();
+                    return [
+                        'refunds'           => $existingReplay,
+                        'refunded_amount'   => $replayAmount,
+                        'booking'           => $this->getBookingDetail($bookingId, $authUser),
+                        'idempotent_replay' => true,
+                    ];
+                }
+
+                $payments = $this->bookingRepo->getSuccessfulPayments($bookingId, $this->pdo);
+                $paidTotal = 0;
+                $alreadyRefunded = 0;
+                $refundablePayments = [];
+
+                foreach ($payments as $payment) {
+                    $paymentId = (int) $payment['payment_id'];
+                    $paymentAmount = (int) round((float) $payment['amount']);
+                    $paidTotal += $paymentAmount;
+
+                    $paymentRefunds = $this->bookingRepo->getRefundsForPayment($paymentId, $this->pdo);
+                    $refundedOnPayment = 0;
+                    foreach ($paymentRefunds as $ref) {
+                        if (in_array($ref['status'], ['pending', 'success'], true)) {
+                            $refundedOnPayment += (int) round((float) $ref['amount']);
+                        }
+                    }
+                    $alreadyRefunded += $refundedOnPayment;
+                    $remainingOnPayment = max(0, $paymentAmount - $refundedOnPayment);
+                    if ($remainingOnPayment > 0) {
+                        $refundablePayments[] = [
+                            'payment_id' => $paymentId,
+                            'remaining'  => $remainingOnPayment,
+                        ];
+                    }
+                }
+
+                $eligibleRefundable = max(0, $paidTotal - $alreadyRefunded);
+                if ($paidTotal <= 0 || $eligibleRefundable <= 0) {
+                    throw new ApiException(409, 'already_refunded', 'Đơn đặt phòng không còn số tiền đủ điều kiện hoàn');
+                }
+
+                $targetAmount = $requestedAmount ?? $eligibleRefundable;
+                if ($targetAmount > $eligibleRefundable) {
+                    throw new ApiException(
+                        400,
+                        'refund_amount_exceeded',
+                        "Số tiền hoàn ({$targetAmount}) vượt quá số tiền còn có thể hoàn ({$eligibleRefundable})",
+                        [[
+                            'field'   => 'amount',
+                            'code'    => 'refund_amount_exceeded',
+                            'message' => "Tối đa có thể hoàn {$eligibleRefundable} VND",
+                        ]]
+                    );
+                }
+
+                $remainingToAllocate = $targetAmount;
+                $createdRefunds = [];
+                $allowNegative = ($role === 'admin');
+                $refundType = ($targetAmount < $eligibleRefundable) ? 'partial' : 'full';
+
+                foreach ($refundablePayments as $idx => $slot) {
+                    if ($remainingToAllocate <= 0) {
+                        break;
+                    }
+                    $slice = min($slot['remaining'], $remainingToAllocate);
+                    if ($slice <= 0) {
+                        continue;
+                    }
+
+                    $rowKey = count($refundablePayments) === 1 && $idx === 0
+                        ? $idempotencyKey
+                        : "{$idempotencyKey}-p{$slot['payment_id']}";
+                    $txCode = 'BRF-' . bin2hex(random_bytes(12));
+
+                    $refundId = $this->bookingRepo->insertRefund([
+                        'payment_id'       => $slot['payment_id'],
+                        'booking_id'       => $bookingId,
+                        'amount'           => $slice,
+                        'status'           => 'success',
+                        'refund_type'      => $refundType,
+                        'reason'           => $reason,
+                        'initiated_by'     => (int) $authUser['user_id'],
+                        'notes'            => $notes,
+                        'transaction_code' => $txCode,
+                        'idempotency_key'  => $rowKey,
+                    ], $this->pdo);
+
+                    $this->hostFinanceService->recordRefund(
+                        (int) $booking['host_id'],
+                        (int) $booking['studio_id'],
+                        $bookingId,
+                        $slot['payment_id'],
+                        $refundId,
+                        $slice,
+                        $reason,
+                        (int) $authUser['user_id'],
+                        $allowNegative,
+                        $this->pdo
+                    );
+
+                    $createdRefunds[] = [
+                        'refund_id'        => $refundId,
+                        'payment_id'       => $slot['payment_id'],
+                        'amount'           => $slice,
+                        'status'           => 'success',
+                        'refund_type'      => $refundType,
+                        'reason'           => $reason,
+                        'transaction_code' => $txCode,
+                    ];
+
+                    $remainingToAllocate -= $slice;
+                }
+
+                $paymentStatus = $this->syncBookingPaymentStatus($bookingId, (int) round((float) $booking['total_amount']), $this->pdo);
+                $this->applyPostRefundAdjustments($booking, $createdRefunds, (int) $authUser['user_id'], $this->pdo);
+
+                $this->bookingRepo->insertAuditLog(
+                    (int) $authUser['user_id'],
+                    'booking_refund_created',
+                    'bookings',
+                    $bookingId,
+                    [
+                        'refunded_amount' => $targetAmount,
+                        'refund_type'     => $refundType,
+                        'reason'          => $reason,
+                        'payment_status'  => $paymentStatus,
+                        'idempotency_key' => $idempotencyKey,
+                        'refunds'         => $createdRefunds,
+                    ],
+                    $this->pdo
+                );
+
+                $this->pdo->commit();
+
+                return [
+                    'refunds'           => $createdRefunds,
+                    'refunded_amount'   => $targetAmount,
+                    'booking'           => $this->getBookingDetail($bookingId, $authUser),
+                    'idempotent_replay' => false,
+                ];
+            } catch (Throwable $e) {
+                if ($this->pdo->inTransaction()) {
+                    $this->pdo->rollBack();
+                }
+                throw $e;
+            }
+        });
+    }
+
     public function getBookingDetail(int $bookingId, array $authUser): array
     {
         $booking = $this->bookingRepo->findBookingById($bookingId, $this->pdo);
@@ -882,66 +1224,121 @@ class BookingService
             throw new ApiException(403, 'forbidden', 'Bạn không có quyền xem đơn đặt phòng của studio khác');
         }
 
+        if ($this->bookingRepo->expireDuePendingPayments($bookingId, $this->pdo) > 0) {
+            $this->syncBookingPaymentStatus($bookingId, (int) round((float) $booking['total_amount']), $this->pdo);
+            $booking = $this->bookingRepo->findBookingById($bookingId, $this->pdo);
+        }
+
         // Expire on access if pending and expired
-        if ($booking['status'] === 'pending' && $booking['expires_at'] && strtotime($booking['expires_at']) <= time()) {
+        if ($booking['status'] === 'pending' && $booking['expires_at'] && strtotime((string) $booking['expires_at']) <= time()) {
             $this->expireIfDue($bookingId, $this->pdo);
             $booking = $this->bookingRepo->findBookingById($bookingId, $this->pdo);
         }
 
         $equipments = $this->bookingRepo->getBookingDetails($bookingId, $this->pdo);
         $payments = $this->bookingRepo->getAllPayments($bookingId, $this->pdo);
+        $refunds = $this->bookingRepo->getRefundsForBooking($bookingId, $this->pdo);
+
+        $totalAmount = (int) round((float) $booking['total_amount']);
+        $paidTotal = 0;
+        foreach ($payments as $p) {
+            if (($p['status'] ?? '') === PaymentLifecycle::RECORD_SUCCESS) {
+                $paidTotal += (int) round((float) $p['amount']);
+            }
+        }
+        $refundedTotal = 0;
+        foreach ($refunds as $r) {
+            if (($r['status'] ?? '') === PaymentLifecycle::REFUND_SUCCESS) {
+                $refundedTotal += (int) round((float) $r['amount']);
+            }
+        }
+
         $policySnapshot = is_string($booking['policy_snapshot'] ?? null)
             ? (json_decode((string) $booking['policy_snapshot'], true) ?: [])
             : (is_array($booking['policy_snapshot'] ?? null) ? $booking['policy_snapshot'] : []);
         unset($booking['policy_snapshot']);
 
         return array_merge($booking, [
-            'reschedule_count' => (int) ($booking['reschedule_count'] ?? 0),
-            'overtime_minutes' => (int) ($booking['overtime_minutes'] ?? 0),
-            'overtime_amount'  => (float) ($booking['overtime_amount'] ?? 0),
-            'change_hours'     => isset($policySnapshot['change_hours']) ? (int) $policySnapshot['change_hours'] : 24,
-            'overtime_per_30m' => isset($policySnapshot['overtime_per_30m']) ? (int) $policySnapshot['overtime_per_30m'] : 0,
-            'equipments' => $equipments,
-            'payments'   => $payments,
+            'original_amount'         => (int) round((float) ($booking['original_amount'] ?: $booking['total_amount'])),
+            'discount_amount'         => (int) round((float) ($booking['discount_amount'] ?? 0)),
+            'discount_type'           => $booking['discount_type'] ?? null,
+            'discount_funding_source' => $booking['discount_funding_source'] ?? null,
+            'membership_tier'         => $booking['membership_tier_snapshot'] ?? null,
+            'host_loyalty_policy_id'  => isset($booking['host_loyalty_policy_id']) ? (int) $booking['host_loyalty_policy_id'] : null,
+            'reschedule_count'        => (int) ($booking['reschedule_count'] ?? 0),
+            'overtime_minutes'        => (int) ($booking['overtime_minutes'] ?? 0),
+            'overtime_amount'         => (float) ($booking['overtime_amount'] ?? 0),
+            'change_hours'            => isset($policySnapshot['change_hours']) ? (int) $policySnapshot['change_hours'] : 24,
+            'overtime_per_30m'        => isset($policySnapshot['overtime_per_30m']) ? (int) $policySnapshot['overtime_per_30m'] : 0,
+            'paid_total'              => $paidTotal,
+            'refunded_total'          => $refundedTotal,
+            'remaining_amount'        => max(0, $totalAmount - $paidTotal),
+            'refundable_amount'       => max(0, $paidTotal - $refundedTotal),
+            'equipments'              => $equipments,
+            'payments'                => $payments,
+            'refunds'                 => $refunds,
         ]);
     }
 
-    private function recordSandboxRefunds(int $bookingId, string $reason, PDO $pdo): int
+    public function syncBookingPaymentStatus(int $bookingId, int $totalAmount, PDO $pdo): string
     {
+        $payments = $this->bookingRepo->getAllPayments($bookingId, $pdo);
+        $refunds = $this->bookingRepo->getRefundsForBooking($bookingId, $pdo);
+        $paymentStatus = PaymentLifecycle::deriveBookingPaymentStatus($totalAmount, $payments, $refunds);
+        $this->bookingRepo->updateBookingPaymentStatus($bookingId, $paymentStatus, $pdo);
+        return $paymentStatus;
+    }
+
+    private function recordSandboxRefunds(
+        int $bookingId,
+        string $reason,
+        PDO $pdo,
+        ?int $actorId = null,
+        bool $allowNegative = true,
+        ?array &$createdRefunds = null
+    ): int {
+        $createdRefunds = [];
         $payments = $this->bookingRepo->getSuccessfulPayments($bookingId, $pdo);
         $refundTotal = 0;
-        $paidTotal = array_sum(array_map(static fn(array $payment): int => (int) $payment['amount'], $payments));
+        $paidTotal = array_sum(array_map(static fn(array $payment): int => (int) round((float) $payment['amount']), $payments));
         $refundPercent = 100;
         $booking = [];
         if ($paidTotal > 0) {
-            $bookingStmt = $pdo->prepare('SELECT start_time, policy_snapshot, note FROM bookings WHERE booking_id = ?');
+            $bookingStmt = $pdo->prepare(
+                'SELECT b.booking_id, b.customer_id, b.start_time, b.policy_snapshot, b.note, '
+                . 'b.discount_amount, b.discount_funding_source, r.studio_id, s.host_id '
+                . 'FROM bookings b LEFT JOIN rooms r ON r.room_id = b.room_id LEFT JOIN studios s ON s.studio_id = r.studio_id '
+                . 'WHERE b.booking_id = ?'
+            );
             $bookingStmt->execute([$bookingId]);
             $booking = $bookingStmt->fetch(PDO::FETCH_ASSOC) ?: [];
         }
         if ($reason === 'customer_cancelled' && $paidTotal > 0) {
-            $snapshot = is_string($booking['policy_snapshot'] ?? null) ? (json_decode((string) $booking['policy_snapshot'], true) ?: []) : [];
+            $snapshot = is_string($booking['policy_snapshot'] ?? null)
+                ? (json_decode((string) $booking['policy_snapshot'], true) ?: [])
+                : (is_array($booking['policy_snapshot'] ?? null) ? $booking['policy_snapshot'] : []);
             $tiers = $snapshot['refund_tiers'] ?? [];
             if (is_array($tiers) && $tiers !== []) {
                 $hoursUntilStart = (strtotime((string) ($booking['start_time'] ?? 'now')) - time()) / 3600;
-                $refundPercent = 0;
-                foreach ($tiers as $tier) {
-                    if ($hoursUntilStart >= (float) ($tier['hours'] ?? PHP_INT_MAX)) {
-                        $refundPercent = max(0, min(100, (int) ($tier['percent'] ?? 0)));
-                        break;
-                    }
-                }
+                $refundPercent = PaymentLifecycle::computeRefundPercentFromTiers($tiers, $hoursUntilStart, true);
             }
         }
         $targetRefund = (int) round($paidTotal * $refundPercent / 100);
         $existingTotal = 0;
         $existingByPayment = [];
         foreach ($payments as $payment) {
-            $check = $pdo->prepare('SELECT amount FROM booking_refunds WHERE payment_id = ?');
+            $check = $pdo->prepare('SELECT amount, status FROM booking_refunds WHERE payment_id = ?');
             $check->execute([(int) $payment['payment_id']]);
-            $existing = $check->fetchColumn();
-            if ($existing !== false) {
-                $existingByPayment[(int) $payment['payment_id']] = (int) $existing;
-                $existingTotal += (int) $existing;
+            $rows = $check->fetchAll(PDO::FETCH_ASSOC);
+            $sumForPay = 0;
+            foreach ($rows as $row) {
+                if (in_array($row['status'] ?? 'success', ['pending', 'success'], true)) {
+                    $sumForPay += (int) round((float) ($row['amount'] ?? 0));
+                }
+            }
+            if ($sumForPay > 0) {
+                $existingByPayment[(int) $payment['payment_id']] = $sumForPay;
+                $existingTotal += $sumForPay;
             }
         }
         $environment = strtolower((string) ($_ENV['APP_ENV'] ?? getenv('APP_ENV') ?: 'production'));
@@ -950,27 +1347,58 @@ class BookingService
         $forcePendingNote = str_contains((string) ($booking['note'] ?? ''), '[SIMULATE_REFUND_PENDING]');
         $hasPendingRefund = false;
         $remainingBudget = max(0, $targetRefund - $existingTotal);
+
         foreach ($payments as $payment) {
-            $amount = (int) $payment['amount'];
-            if ($amount <= 0) continue;
-            $paymentId = (int) $payment['payment_id'];
-            if (isset($existingByPayment[$paymentId])) {
-                $refundTotal += $existingByPayment[$paymentId];
+            $amount = (int) round((float) $payment['amount']);
+            if ($amount <= 0) {
                 continue;
             }
-            $refundAmount = min($amount, $remainingBudget);
-            if ($refundAmount <= 0) continue;
+            $paymentId = (int) $payment['payment_id'];
+            $alreadyOnPay = $existingByPayment[$paymentId] ?? 0;
+            $availOnPay = max(0, $amount - $alreadyOnPay);
+            $refundAmount = min($availOnPay, $remainingBudget);
+            if ($refundAmount <= 0) {
+                if ($alreadyOnPay > 0) {
+                    $refundTotal += $alreadyOnPay;
+                }
+                continue;
+            }
             $refundStatus = ($isSandboxReviewEnv && ($forcePendingNote || ($reviewThreshold > 0 && $refundAmount >= $reviewThreshold)))
                 ? 'pending'
                 : 'success';
             if ($refundStatus === 'pending') {
                 $hasPendingRefund = true;
             }
-            $key = "booking-refund-{$bookingId}-{$paymentId}";
+            $key = $alreadyOnPay === 0
+                ? "booking-refund-{$bookingId}-{$paymentId}"
+                : "booking-refund-{$bookingId}-{$paymentId}-" . bin2hex(random_bytes(4));
             $transactionCode = 'BRF-' . bin2hex(random_bytes(12));
             $insert = $pdo->prepare('INSERT INTO booking_refunds (payment_id, booking_id, amount, status, reason, transaction_code, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?)');
             $insert->execute([$paymentId, $bookingId, $refundAmount, $refundStatus, $reason, $transactionCode, $key]);
-            $refundTotal += $refundAmount;
+            $refundId = (int) $pdo->lastInsertId();
+
+            if ($refundStatus === 'success' && !empty($booking['host_id']) && !empty($booking['studio_id']) && $refundId > 0) {
+                $this->hostFinanceService->recordRefund(
+                    (int) $booking['host_id'],
+                    (int) $booking['studio_id'],
+                    $bookingId,
+                    $paymentId,
+                    $refundId,
+                    $refundAmount,
+                    $reason,
+                    $actorId,
+                    $allowNegative,
+                    $pdo
+                );
+                $createdRefunds[] = [
+                    'refund_id'  => $refundId,
+                    'payment_id' => $paymentId,
+                    'amount'     => $refundAmount,
+                    'status'     => 'success',
+                ];
+            }
+
+            $refundTotal += $alreadyOnPay + $refundAmount;
             $remainingBudget -= $refundAmount;
         }
         if ($refundTotal > 0 && $paidTotal > 0) {
@@ -980,5 +1408,110 @@ class BookingService
             $this->bookingRepo->updatePaymentStatus($bookingId, $paymentStatus, $pdo);
         }
         return $refundTotal;
+    }
+
+    private function applyPostRefundAdjustments(array $booking, array $createdRefunds, ?int $actorId, PDO $pdo): void
+    {
+        if ($createdRefunds === []) {
+            return;
+        }
+        $bookingId = (int) $booking['booking_id'];
+        $subsidyAmount = (int) round((float) ($booking['discount_amount'] ?? 0));
+        $fundingSource = (string) ($booking['discount_funding_source'] ?? '');
+        foreach ($createdRefunds as $cref) {
+            $refundId = (int) ($cref['refund_id'] ?? 0);
+            if ($refundId <= 0) {
+                continue;
+            }
+            if ($subsidyAmount > 0 && $fundingSource === 'platform') {
+                $this->hostFinanceService->recordSubsidyReversalForRefund(
+                    (int) $booking['host_id'],
+                    (int) $booking['studio_id'],
+                    $bookingId,
+                    $refundId,
+                    $subsidyAmount,
+                    $fundingSource,
+                    $actorId,
+                    $pdo
+                );
+            }
+            $this->loyaltyService->adjustForRefund(
+                $bookingId,
+                (int) $booking['customer_id'],
+                $refundId,
+                $actorId,
+                $pdo
+            );
+        }
+    }
+
+    private function findManualRefundReplay(int $bookingId, string $idempotencyKey, PDO $pdo): ?array
+    {
+        $exact = $this->bookingRepo->findRefundByIdempotencyKey($idempotencyKey, $pdo);
+        if ($exact !== null) {
+            if ((int) $exact['booking_id'] !== $bookingId) {
+                throw new ApiException(409, 'idempotency_key_conflict', 'Idempotency-Key đã được sử dụng cho đơn đặt phòng khác');
+            }
+            return [$exact];
+        }
+
+        $prefixStmt = $pdo->prepare('SELECT * FROM booking_refunds WHERE idempotency_key LIKE ? ORDER BY refund_id ASC');
+        $prefixStmt->execute([$idempotencyKey . '-p%']);
+        $rows = $prefixStmt->fetchAll(PDO::FETCH_ASSOC);
+        if ($rows !== []) {
+            foreach ($rows as $row) {
+                if ((int) $row['booking_id'] !== $bookingId) {
+                    throw new ApiException(409, 'idempotency_key_conflict', 'Idempotency-Key đã được sử dụng cho đơn đặt phòng khác');
+                }
+            }
+            return $rows;
+        }
+
+        return null;
+    }
+
+    private function normalizeOptionalIdempotencyKey(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $trimmed = trim($raw);
+        if ($trimmed === '') {
+            return null;
+        }
+        if (preg_match('/^[A-Za-z0-9_.:-]{8,100}$/', $trimmed) !== 1) {
+            throw new ApiException(400, 'invalid_idempotency_key', 'Idempotency-Key phải gồm 8-100 ký tự hợp lệ (chữ, số, -, _, ., :)');
+        }
+        return $trimmed;
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $operation
+     * @return T
+     */
+    private function runWithDeadlockRetry(callable $operation): mixed
+    {
+        $attempts = 0;
+        $maxAttempts = 2;
+        while (true) {
+            $attempts++;
+            try {
+                return $operation();
+            } catch (PDOException $e) {
+                if ($this->pdo->inTransaction()) {
+                    $this->pdo->rollBack();
+                }
+                $errCode = (int) ($e->errorInfo[1] ?? $e->getCode());
+                if (in_array($errCode, [1205, 1213], true) && $attempts < $maxAttempts) {
+                    usleep(50000);
+                    continue;
+                }
+                if (in_array($errCode, [1205, 1213], true)) {
+                    throw new ApiException(500, 'concurrency_timeout', 'Không thể hoàn tất thao tác do xung đột tài nguyên, vui lòng thử lại');
+                }
+                throw $e;
+            }
+        }
     }
 }

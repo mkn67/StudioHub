@@ -6,14 +6,28 @@ export function shiftDate(date: string, days: number) {
   return result.toISOString().slice(0, 10);
 }
 
-export function reportingPreset(preset: "7" | "30" | "month", today: string) {
+export function reportingPreset(preset: "today" | "7" | "30" | "month" | "last_month", today: string) {
   // Existing statistics API uses [from 00:00, to 00:00), Vietnam time.
+  if (preset === "today") {
+    return { from: today, to: shiftDate(today, 1) };
+  }
   if (preset === "month") {
     const next = new Date(`${today.slice(0, 7)}-01T00:00:00Z`);
     next.setUTCMonth(next.getUTCMonth() + 1);
     return { from: `${today.slice(0, 7)}-01`, to: next.toISOString().slice(0, 10) };
   }
+  if (preset === "last_month") {
+    const prev = new Date(`${today.slice(0, 7)}-01T00:00:00Z`);
+    prev.setUTCMonth(prev.getUTCMonth() - 1);
+    return { from: prev.toISOString().slice(0, 10), to: `${today.slice(0, 7)}-01` };
+  }
   return { from: shiftDate(today, 1 - Number(preset)), to: shiftDate(today, 1) };
+}
+
+export function formatComparisonDelta(changePct: number | null): string {
+  if (changePct === null) return "Chưa có kỳ trước để đối chiếu";
+  const sign = changePct > 0 ? "+" : "";
+  return `${sign}${changePct}% so với kỳ trước`;
 }
 
 export type BusySegment = {

@@ -17,6 +17,7 @@ class AdminController
 {
     private AdminService $adminService;
     private StatsService $statsService;
+    private ReportingService $reportingService;
     private PDO $pdo;
     private RefundExceptionService $refundService;
 
@@ -24,12 +25,14 @@ class AdminController
         ?AdminService $adminService = null,
         ?StatsService $statsService = null,
         ?PDO $pdo = null,
-        ?RefundExceptionService $refundService = null
+        ?RefundExceptionService $refundService = null,
+        ?ReportingService $reportingService = null
     ) {
         $this->adminService = $adminService ?? new AdminService();
         $this->statsService = $statsService ?? new StatsService();
         $this->pdo = $pdo ?? Db::getConnection();
         $this->refundService = $refundService ?? new RefundExceptionService($this->pdo);
+        $this->reportingService = $reportingService ?? new ReportingService($this->pdo, $this->statsService);
     }
 
     /**
@@ -74,6 +77,27 @@ class AdminController
         $result = $this->adminService->updateUserRole($id, $role, $admin);
 
         ApiResponse::ok($result, 'Cập nhật vai trò người dùng thành công');
+    }
+
+    /**
+     * DELETE /api/admin/users/{id}
+     * Safely soft-deactivate an account while preserving historical records
+     */
+    public function deleteUser(Request $request, array $vars = []): void
+    {
+        $id = (int) ($vars['id'] ?? $request->param('id') ?? 0);
+        $body = $request->body();
+        $reason = isset($body['reason']) && is_string($body['reason']) ? $body['reason'] : null;
+        $admin = $request->getAttribute('user');
+
+        $result = $this->adminService->deactivateUser($id, $admin, $reason);
+
+        ApiResponse::ok(
+            $result,
+            !empty($result['already_deactivated'])
+                ? 'Tài khoản đã được vô hiệu hóa trước đó (dữ liệu lịch sử vẫn được bảo toàn)'
+                : 'Đã vô hiệu hóa tài khoản an toàn, thu hồi phiên đăng nhập và bảo toàn dữ liệu lịch sử'
+        );
     }
 
     /**
@@ -177,7 +201,11 @@ class AdminController
 
     public function updateEquipment(Request $request, array $vars): void
     {
-        $this->updateResource('equipments', 'equipment_id', (int) $vars['id'], $request, ['name', 'brand', 'description', 'unit_price', 'pricing_unit', 'total_quantity', 'status'], ['status' => ['active', 'maintenance', 'inactive'], 'pricing_unit' => ['session', 'hour']]);
+        throw new ApiException(
+            403,
+            'equipment_management_host_only',
+            'Quản lý thiết bị thuộc quyền của Chủ Studio. Quản trị viên chỉ có quyền xem để đối soát.'
+        );
     }
 
     public function auditLogs(Request $request): void
@@ -208,9 +236,20 @@ class AdminController
 
     public function reportSeries(Request $request): void
     {
-        $period = $this->statsService->resolvePeriod($request->query());
-        $series = $this->bookingSeries(null, $period['from_dt'], $period['to_dt']);
-        ApiResponse::ok(['period' => ['from' => $period['from'], 'to' => $period['to']], 'series' => $series], 'Lấy chuỗi báo cáo hệ thống thành công');
+        $result = $this->reportingService->getDailySeriesForEndpoint(null, $request->query());
+        ApiResponse::ok($result, 'Lấy chuỗi báo cáo hệ thống thành công');
+    }
+
+    public function reportSummary(Request $request): void
+    {
+        $result = $this->reportingService->getFinancialReport(null, $request->query());
+        ApiResponse::ok($result, 'Lấy báo cáo doanh thu hệ thống thành công');
+    }
+
+    public function overview(Request $request): void
+    {
+        $result = $this->reportingService->getAdminOverview();
+        ApiResponse::ok($result, 'Lấy tổng quan quản trị hệ thống thành công');
     }
 
     private function listResource(string $sql, Request $request, string $message, array $extraFilters = []): void
@@ -236,28 +275,6 @@ class AdminController
         $stmt->bindValue($position, ($page - 1) * $limit, PDO::PARAM_INT);
         $stmt->execute();
         ApiResponse::ok(['items' => $stmt->fetchAll(PDO::FETCH_ASSOC), 'page' => $page, 'limit' => $limit], $message);
-    }
-
-    private function bookingSeries(?int $hostId, string $from, string $to): array
-    {
-        $scope = $hostId === null ? '' : ' JOIN rooms r ON r.room_id = b.room_id JOIN studios s ON s.studio_id = r.studio_id';
-        $filter = $hostId === null ? '' : ' AND s.host_id = ?';
-        $params = $hostId === null ? [$from, $to] : [$from, $to, $hostId];
-        $bookings = $this->pdo->prepare("SELECT DATE(b.start_time) AS date, COUNT(*) AS total FROM bookings b{$scope} WHERE b.start_time >= ? AND b.start_time < ? AND b.status <> 'expired'{$filter} GROUP BY DATE(b.start_time)");
-        $bookings->execute($params);
-        $result = [];
-        foreach ($bookings->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $result[$row['date']] = ['date' => $row['date'], 'bookings' => (int) $row['total'], 'revenue' => 0];
-        }
-        $revenueParams = $hostId === null ? [$from, $to] : [$from, $to, $hostId];
-        $revenue = $this->pdo->prepare("SELECT DATE(b.completed_at) AS date, COALESCE(SUM(b.total_amount), 0) AS total FROM bookings b{$scope} WHERE b.status = 'completed' AND b.completed_at >= ? AND b.completed_at < ?{$filter} GROUP BY DATE(b.completed_at)");
-        $revenue->execute($revenueParams);
-        foreach ($revenue->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $result[$row['date']] ??= ['date' => $row['date'], 'bookings' => 0, 'revenue' => 0];
-            $result[$row['date']]['revenue'] = (int) round((float) $row['total']);
-        }
-        ksort($result);
-        return array_values($result);
     }
 
     private function updateResource(string $table, string $idColumn, int $id, Request $request, array $allowed, array $enums): void

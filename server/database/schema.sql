@@ -7,6 +7,17 @@
 SET FOREIGN_KEY_CHECKS = 0;
 
 -- Xóa các bảng cũ trước khi tạo mới (tránh lỗi xung đột khóa ngoại và dữ liệu cũ)
+DROP TABLE IF EXISTS host_insight_messages;
+DROP TABLE IF EXISTS host_insight_conversations;
+DROP TABLE IF EXISTS booking_drafts;
+DROP TABLE IF EXISTS customer_favorites;
+DROP TABLE IF EXISTS loyalty_point_transactions;
+DROP TABLE IF EXISTS customer_loyalty_accounts;
+DROP TABLE IF EXISTS host_loyalty_policies;
+DROP TABLE IF EXISTS loyalty_settings;
+DROP TABLE IF EXISTS membership_tiers;
+DROP TABLE IF EXISTS host_financial_transactions;
+DROP TABLE IF EXISTS host_financial_accounts;
 DROP TABLE IF EXISTS booking_refunds;
 DROP TABLE IF EXISTS service_order_refunds;
 DROP TABLE IF EXISTS refund_exception_actions;
@@ -78,10 +89,16 @@ CREATE TABLE IF NOT EXISTS users (
     address VARCHAR(255) NULL,
     avatar_url VARCHAR(255) NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'active',
+    deactivated_at DATETIME NULL,
+    deactivated_by INT NULL,
+    deactivation_reason VARCHAR(500) NULL,
+    token_valid_after DATETIME NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT chk_users_status CHECK (status IN ('active', 'locked')),
-    CONSTRAINT fk_users_role FOREIGN KEY (role_id) REFERENCES roles (role_id) ON DELETE RESTRICT
+    CONSTRAINT chk_users_status CHECK (status IN ('active', 'locked', 'deactivated')),
+    CONSTRAINT fk_users_role FOREIGN KEY (role_id) REFERENCES roles (role_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_users_deactivated_by FOREIGN KEY (deactivated_by) REFERENCES users (user_id) ON DELETE SET NULL,
+    INDEX idx_users_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 3. Bảng studios: Cơ sở studio do Host làm chủ
@@ -94,6 +111,7 @@ CREATE TABLE IF NOT EXISTS studios (
     district VARCHAR(100) NULL,
     city VARCHAR(100) NOT NULL DEFAULT 'TP. Hồ Chí Minh',
     phone VARCHAR(20) NULL,
+    public_email VARCHAR(150) NULL,
     cover_url VARCHAR(255) NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'active',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -239,6 +257,38 @@ CREATE TABLE IF NOT EXISTS equipments (
     INDEX idx_equipments_studio_status (studio_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 12b. Bảng host_loyalty_policies: Chính sách ưu đãi khách quen riêng của Host
+CREATE TABLE IF NOT EXISTS host_loyalty_policies (
+    policy_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    host_id INT NOT NULL,
+    studio_id INT NULL,
+    room_id INT NULL,
+    name VARCHAR(150) NOT NULL,
+    description VARCHAR(500) NULL,
+    min_completed_bookings INT UNSIGNED NOT NULL DEFAULT 1,
+    min_host_spending BIGINT NOT NULL DEFAULT 0,
+    discount_type VARCHAR(20) NOT NULL DEFAULT 'percentage',
+    discount_value BIGINT NOT NULL,
+    max_discount_amount BIGINT NULL,
+    starts_at DATETIME NULL,
+    expires_at DATETIME NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'active',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT chk_hlp_bookings CHECK (min_completed_bookings >= 1),
+    CONSTRAINT chk_hlp_spending CHECK (min_host_spending >= 0),
+    CONSTRAINT chk_hlp_type CHECK (discount_type IN ('percentage', 'fixed')),
+    CONSTRAINT chk_hlp_value CHECK (
+        discount_value > 0 AND (discount_type <> 'percentage' OR discount_value <= 100)
+    ),
+    CONSTRAINT chk_hlp_max CHECK (max_discount_amount IS NULL OR max_discount_amount > 0),
+    CONSTRAINT chk_hlp_status CHECK (status IN ('active', 'inactive')),
+    CONSTRAINT fk_hlp_host FOREIGN KEY (host_id) REFERENCES users (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_hlp_studio FOREIGN KEY (studio_id) REFERENCES studios (studio_id) ON DELETE CASCADE,
+    CONSTRAINT fk_hlp_room FOREIGN KEY (room_id) REFERENCES rooms (room_id) ON DELETE CASCADE,
+    INDEX idx_hlp_host_status (host_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- 13. Bảng bookings: Đơn đặt phòng và lịch thuê
 CREATE TABLE IF NOT EXISTS bookings (
     booking_id INT AUTO_INCREMENT PRIMARY KEY,
@@ -257,6 +307,13 @@ CREATE TABLE IF NOT EXISTS bookings (
     room_unit_price DECIMAL(12, 2) NOT NULL,
     room_amount DECIMAL(12, 2) NOT NULL,
     equipment_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    original_amount BIGINT NOT NULL DEFAULT 0,
+    discount_amount BIGINT NOT NULL DEFAULT 0,
+    discount_type VARCHAR(30) NULL,
+    discount_funding_source VARCHAR(20) NULL,
+    host_loyalty_policy_id BIGINT UNSIGNED NULL,
+    membership_tier_snapshot VARCHAR(30) NULL,
+    discount_snapshot JSON NULL,
     total_amount DECIMAL(12, 2) NOT NULL,
     deposit_amount DECIMAL(12, 2) NOT NULL,
     customer_name VARCHAR(100) NOT NULL,
@@ -283,16 +340,18 @@ CREATE TABLE IF NOT EXISTS bookings (
     CONSTRAINT chk_bookings_total_amount CHECK (total_amount >= 0),
     CONSTRAINT chk_bookings_deposit_amount CHECK (deposit_amount >= 0),
     CONSTRAINT chk_bookings_status CHECK (status IN ('pending', 'confirmed', 'checked_in', 'completed', 'cancelled', 'rejected', 'expired')),
-    CONSTRAINT chk_bookings_payment_status CHECK (payment_status IN ('unpaid', 'deposit_paid', 'paid', 'refund_pending', 'partially_refunded', 'refunded')),
+    CONSTRAINT chk_bookings_payment_status CHECK (payment_status IN ('unpaid', 'pending', 'deposit_paid', 'partially_paid', 'paid', 'failed', 'refund_pending', 'partially_refunded', 'refunded')),
     CONSTRAINT chk_bookings_pending_expires CHECK (status <> 'pending' OR expires_at IS NOT NULL),
     CONSTRAINT chk_bookings_completed_time CHECK (status <> 'completed' OR completed_at IS NOT NULL),
     CONSTRAINT fk_bookings_room FOREIGN KEY (room_id) REFERENCES rooms (room_id) ON DELETE RESTRICT,
     CONSTRAINT fk_bookings_customer FOREIGN KEY (customer_id) REFERENCES users (user_id) ON DELETE RESTRICT,
     CONSTRAINT fk_bookings_rate FOREIGN KEY (rate_id) REFERENCES room_rates (rate_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_bk_host_loyalty_policy FOREIGN KEY (host_loyalty_policy_id) REFERENCES host_loyalty_policies (policy_id) ON DELETE SET NULL,
     INDEX idx_bookings_room_lookup (room_id, status, busy_start, busy_end),
     INDEX idx_bookings_expires (status, expires_at),
     INDEX idx_bookings_completed (status, completed_at),
     INDEX idx_bookings_customer (customer_id),
+    INDEX idx_bookings_host_loyalty (host_loyalty_policy_id),
     UNIQUE KEY uq_booking_request (customer_id, request_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -346,6 +405,9 @@ CREATE TABLE IF NOT EXISTS payments (
     status VARCHAR(20) NOT NULL DEFAULT 'success',
     transaction_code VARCHAR(100) NOT NULL UNIQUE,
     idempotency_key VARCHAR(100) NOT NULL UNIQUE,
+    failure_reason VARCHAR(100) NULL,
+    expires_at DATETIME NULL,
+    callback_event_id VARCHAR(100) NULL,
     paid_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT chk_payments_type CHECK (payment_type IN ('deposit', 'remaining', 'full')),
@@ -353,6 +415,7 @@ CREATE TABLE IF NOT EXISTS payments (
     -- A zero-value "remaining" settlement is valid when the deposit covered the full total.
     CONSTRAINT chk_payments_amount CHECK (amount >= 0),
     CONSTRAINT fk_payments_booking FOREIGN KEY (booking_id) REFERENCES bookings (booking_id) ON DELETE CASCADE,
+    UNIQUE KEY uq_payments_callback_event (callback_event_id),
     INDEX idx_payments_lookup (booking_id, payment_type, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -415,11 +478,14 @@ CREATE TABLE IF NOT EXISTS studio_policies (
 -- 21. Bảng booking_refunds: Giao dịch hoàn tiền cho booking
 CREATE TABLE IF NOT EXISTS booking_refunds (
     refund_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    payment_id INT NOT NULL UNIQUE,
+    payment_id INT NOT NULL,
     booking_id INT NOT NULL,
     amount DECIMAL(12,2) NOT NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'success',
+    refund_type VARCHAR(20) NOT NULL DEFAULT 'full',
     reason VARCHAR(50) NOT NULL,
+    initiated_by INT NULL,
+    notes VARCHAR(255) NULL,
     transaction_code VARCHAR(100) NOT NULL UNIQUE,
     idempotency_key VARCHAR(100) NOT NULL UNIQUE,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -427,6 +493,8 @@ CREATE TABLE IF NOT EXISTS booking_refunds (
     CONSTRAINT chk_booking_refund_status CHECK (status IN ('pending','success','failed')),
     CONSTRAINT fk_booking_refund_payment FOREIGN KEY (payment_id) REFERENCES payments(payment_id) ON DELETE RESTRICT,
     CONSTRAINT fk_booking_refund_booking FOREIGN KEY (booking_id) REFERENCES bookings(booking_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_booking_refund_initiator FOREIGN KEY (initiated_by) REFERENCES users(user_id) ON DELETE SET NULL,
+    INDEX idx_booking_refunds_payment (payment_id),
     INDEX idx_booking_refunds_booking (booking_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -455,4 +523,190 @@ CREATE TABLE IF NOT EXISTS password_reset_requests (
     CONSTRAINT fk_password_reset_user FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE,
     INDEX idx_password_reset_user_exp (user_id, expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 24. Bảng host_financial_accounts: Tổng hợp số dư mô phỏng của Host
+CREATE TABLE IF NOT EXISTS host_financial_accounts (
+    host_id INT PRIMARY KEY,
+    available_balance BIGINT NOT NULL DEFAULT 0,
+    pending_balance BIGINT NOT NULL DEFAULT 0,
+    total_revenue BIGINT NOT NULL DEFAULT 0,
+    total_refunded BIGINT NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_host_fin_acc_user FOREIGN KEY (host_id) REFERENCES users (user_id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 25. Bảng host_financial_transactions: Sổ cái giao dịch tài chính Host
+CREATE TABLE IF NOT EXISTS host_financial_transactions (
+    transaction_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    host_id INT NOT NULL,
+    studio_id INT NULL,
+    booking_id INT NULL,
+    payment_id INT NULL,
+    refund_id BIGINT UNSIGNED NULL,
+    transaction_type VARCHAR(30) NOT NULL,
+    amount BIGINT NOT NULL,
+    pending_delta BIGINT NOT NULL DEFAULT 0,
+    available_delta BIGINT NOT NULL DEFAULT 0,
+    pending_balance_after BIGINT NOT NULL,
+    available_balance_after BIGINT NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'posted',
+    idempotency_key VARCHAR(120) NOT NULL UNIQUE,
+    description VARCHAR(255) NOT NULL,
+    metadata JSON NULL,
+    created_by INT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_hft_type CHECK (transaction_type IN ('booking_payment', 'settlement', 'refund', 'refund_reversal', 'adjustment', 'platform_subsidy', 'subsidy_reversal')),
+    CONSTRAINT chk_hft_amount CHECK (amount >= 0),
+    CONSTRAINT chk_hft_status CHECK (status IN ('posted', 'reversed')),
+    CONSTRAINT fk_hft_host FOREIGN KEY (host_id) REFERENCES users (user_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_hft_studio FOREIGN KEY (studio_id) REFERENCES studios (studio_id) ON DELETE SET NULL,
+    CONSTRAINT fk_hft_booking FOREIGN KEY (booking_id) REFERENCES bookings (booking_id) ON DELETE SET NULL,
+    CONSTRAINT fk_hft_payment FOREIGN KEY (payment_id) REFERENCES payments (payment_id) ON DELETE SET NULL,
+    CONSTRAINT fk_hft_refund FOREIGN KEY (refund_id) REFERENCES booking_refunds (refund_id) ON DELETE SET NULL,
+    CONSTRAINT fk_hft_actor FOREIGN KEY (created_by) REFERENCES users (user_id) ON DELETE SET NULL,
+    INDEX idx_hft_host_created (host_id, created_at, transaction_id),
+    INDEX idx_hft_booking (booking_id),
+    INDEX idx_hft_payment (payment_id),
+    INDEX idx_hft_refund (refund_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 26. Bảng membership_tiers: Hạng thành viên khách hàng
+CREATE TABLE IF NOT EXISTS membership_tiers (
+    tier_code VARCHAR(30) PRIMARY KEY,
+    display_name VARCHAR(60) NOT NULL,
+    min_spending BIGINT NOT NULL DEFAULT 0,
+    discount_percent DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    max_discount_amount BIGINT NULL,
+    sort_order INT UNSIGNED NOT NULL DEFAULT 0,
+    status VARCHAR(20) NOT NULL DEFAULT 'active',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT chk_tier_spending CHECK (min_spending >= 0),
+    CONSTRAINT chk_tier_percent CHECK (discount_percent >= 0 AND discount_percent <= 100),
+    CONSTRAINT chk_tier_status CHECK (status IN ('active', 'inactive'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 27. Bảng loyalty_settings: Cấu hình quy tắc tích điểm và ưu đãi toàn hệ thống
+CREATE TABLE IF NOT EXISTS loyalty_settings (
+    setting_id TINYINT UNSIGNED PRIMARY KEY DEFAULT 1,
+    vnd_per_point BIGINT NOT NULL DEFAULT 10000,
+    min_payable_amount BIGINT NOT NULL DEFAULT 10000,
+    allow_stacking TINYINT(1) NOT NULL DEFAULT 0,
+    updated_by INT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT chk_ls_vnd_per_point CHECK (vnd_per_point >= 1000),
+    CONSTRAINT chk_ls_min_payable CHECK (min_payable_amount >= 0),
+    CONSTRAINT fk_ls_updated_by FOREIGN KEY (updated_by) REFERENCES users (user_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 28. Bảng customer_loyalty_accounts: Tài khoản điểm và chi tiêu tích lũy của khách hàng
+CREATE TABLE IF NOT EXISTS customer_loyalty_accounts (
+    customer_id INT PRIMARY KEY,
+    tier_code VARCHAR(30) NOT NULL DEFAULT 'MEMBER',
+    lifetime_eligible_spending BIGINT NOT NULL DEFAULT 0,
+    points_balance BIGINT NOT NULL DEFAULT 0,
+    total_points_earned BIGINT NOT NULL DEFAULT 0,
+    total_points_redeemed BIGINT NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_cla_customer FOREIGN KEY (customer_id) REFERENCES users (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_cla_tier FOREIGN KEY (tier_code) REFERENCES membership_tiers (tier_code) ON DELETE RESTRICT,
+    CONSTRAINT chk_cla_spending CHECK (lifetime_eligible_spending >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 29. Bảng loyalty_point_transactions: Sổ cái biến động điểm thưởng
+CREATE TABLE IF NOT EXISTS loyalty_point_transactions (
+    transaction_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    customer_id INT NOT NULL,
+    booking_id INT NULL,
+    refund_id BIGINT UNSIGNED NULL,
+    transaction_type VARCHAR(30) NOT NULL,
+    points_delta BIGINT NOT NULL,
+    balance_after BIGINT NOT NULL,
+    eligible_amount BIGINT NOT NULL DEFAULT 0,
+    idempotency_key VARCHAR(120) NOT NULL UNIQUE,
+    description VARCHAR(255) NOT NULL,
+    metadata JSON NULL,
+    created_by INT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_lpt_type CHECK (transaction_type IN ('EARN', 'REDEEM', 'REFUND_ADJUSTMENT', 'REDEMPTION_REVERSAL', 'ADMIN_ADJUSTMENT', 'EXPIRATION')),
+    CONSTRAINT fk_lpt_customer FOREIGN KEY (customer_id) REFERENCES users (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_lpt_booking FOREIGN KEY (booking_id) REFERENCES bookings (booking_id) ON DELETE SET NULL,
+    CONSTRAINT fk_lpt_refund FOREIGN KEY (refund_id) REFERENCES booking_refunds (refund_id) ON DELETE SET NULL,
+    CONSTRAINT fk_lpt_actor FOREIGN KEY (created_by) REFERENCES users (user_id) ON DELETE SET NULL,
+    INDEX idx_lpt_customer_created (customer_id, created_at, transaction_id),
+    INDEX idx_lpt_booking (booking_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 30. Bảng customer_favorites: Danh sách phòng Studio yêu thích của khách hàng
+CREATE TABLE IF NOT EXISTS customer_favorites (
+    favorite_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    customer_id INT NOT NULL,
+    room_id INT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_customer_favorite_room (customer_id, room_id),
+    CONSTRAINT fk_cf_customer FOREIGN KEY (customer_id) REFERENCES users (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_cf_room FOREIGN KEY (room_id) REFERENCES rooms (room_id) ON DELETE CASCADE,
+    INDEX idx_cf_customer_created (customer_id, created_at),
+    INDEX idx_cf_room (room_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 31. Bảng booking_drafts: Bản nháp đặt phòng tạo từ AI trợ lý (không giữ lịch/chưa thanh toán)
+CREATE TABLE IF NOT EXISTS booking_drafts (
+    draft_id VARCHAR(64) PRIMARY KEY,
+    customer_id INT NOT NULL,
+    room_id INT NOT NULL,
+    rate_id INT NOT NULL,
+    start_time DATETIME NOT NULL,
+    end_time DATETIME NOT NULL,
+    party_size INT UNSIGNED NOT NULL DEFAULT 1,
+    equipments_json JSON NULL,
+    benefit_type VARCHAR(30) NOT NULL DEFAULT 'none',
+    host_loyalty_policy_id BIGINT UNSIGNED NULL,
+    quote_snapshot JSON NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'active',
+    converted_booking_id INT NULL,
+    request_fingerprint CHAR(64) NOT NULL,
+    expires_at DATETIME NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT chk_bdraft_party CHECK (party_size > 0),
+    CONSTRAINT chk_bdraft_benefit CHECK (benefit_type IN ('none', 'membership', 'host_loyalty')),
+    CONSTRAINT chk_bdraft_status CHECK (status IN ('active', 'converted', 'expired', 'cancelled')),
+    CONSTRAINT fk_bdraft_customer FOREIGN KEY (customer_id) REFERENCES users (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_bdraft_room FOREIGN KEY (room_id) REFERENCES rooms (room_id) ON DELETE CASCADE,
+    CONSTRAINT fk_bdraft_rate FOREIGN KEY (rate_id) REFERENCES room_rates (rate_id) ON DELETE CASCADE,
+    CONSTRAINT fk_bdraft_booking FOREIGN KEY (converted_booking_id) REFERENCES bookings (booking_id) ON DELETE SET NULL,
+    INDEX idx_bdraft_customer_status (customer_id, status, expires_at),
+    INDEX idx_bdraft_fingerprint (customer_id, request_fingerprint, status, expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 32. Bảng host_insight_conversations: Hội thoại trợ lý phân tích thông minh của Host
+CREATE TABLE IF NOT EXISTS host_insight_conversations (
+    conversation_id CHAR(36) PRIMARY KEY,
+    host_id INT NOT NULL,
+    period_from DATE NULL,
+    period_to DATE NULL,
+    studio_id INT NULL,
+    context_json JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_hic_host FOREIGN KEY (host_id) REFERENCES users (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_hic_studio FOREIGN KEY (studio_id) REFERENCES studios (studio_id) ON DELETE SET NULL,
+    INDEX idx_hic_host_updated (host_id, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 33. Bảng host_insight_messages: Tin nhắn trợ lý phân tích thông minh của Host
+CREATE TABLE IF NOT EXISTS host_insight_messages (
+    message_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    conversation_id CHAR(36) NOT NULL,
+    role VARCHAR(20) NOT NULL,
+    content TEXT NOT NULL,
+    metadata_json JSON NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_him_role CHECK (role IN ('user', 'assistant')),
+    CONSTRAINT fk_him_conv FOREIGN KEY (conversation_id) REFERENCES host_insight_conversations (conversation_id) ON DELETE CASCADE,
+    INDEX idx_him_conv_created (conversation_id, message_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
 

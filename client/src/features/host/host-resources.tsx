@@ -18,7 +18,7 @@ import { ApiOperationDialog, UploadDialog } from "@/features/workspace/api-opera
 import { hostEquipment, hostRooms, hostRoom, hostRates } from "@/services/api/host-contract";
 import { records, text } from "@/services/api/management";
 
-const studioFields: HostField[] = [{ name: "name", label: "Tên Studio", minLength: 3 }, { name: "description", label: "Mô tả", required: false, clearable: true }, { name: "address", label: "Địa chỉ", minLength: 3 }, { name: "district", label: "Quận / huyện", minLength: 2 }, { name: "city", label: "Tỉnh / thành phố", minLength: 2 }, { name: "phone", label: "Điện thoại", type: "tel", minLength: 9 }];
+const studioFields: HostField[] = [{ name: "name", label: "Tên Studio", minLength: 3 }, { name: "description", label: "Mô tả", required: false, clearable: true }, { name: "address", label: "Địa chỉ", minLength: 3 }, { name: "district", label: "Quận / huyện", minLength: 2 }, { name: "city", label: "Tỉnh / thành phố", minLength: 2 }, { name: "phone", label: "Điện thoại", type: "tel", minLength: 9 }, { name: "public_email", label: "Email liên hệ công khai", type: "email", required: false, clearable: true }];
 
 export function HostStudiosPage() {
   const { studios, selectStudio } = useHostContext();

@@ -32,16 +32,15 @@ function ApplicationDetail({ id, onClose }: { id: string; onClose: () => void })
 const resourceFields: Record<string, HostField[]> = {
   studios: [{ name: "name", label: "Tên Studio" }, { name: "description", label: "Mô tả", required: false }, { name: "address", label: "Địa chỉ" }, { name: "district", label: "Quận / huyện" }, { name: "city", label: "Tỉnh / thành phố" }, { name: "phone", label: "Điện thoại" }],
   rooms: [{ name: "name", label: "Tên phòng" }, { name: "description", label: "Mô tả", required: false }, { name: "area", label: "Diện tích", type: "number", step: "any", min: 1 }, { name: "capacity", label: "Sức chứa", type: "number", min: 1 }, { name: "rules", label: "Nội quy", required: false }],
-  equipments: [{ name: "name", label: "Tên thiết bị" }, { name: "brand", label: "Thương hiệu", required: false }, { name: "description", label: "Mô tả", required: false }, { name: "total_quantity", label: "Số lượng", type: "number", min: 0 }, { name: "unit_price", label: "Giá (VND)", type: "number", min: 0 }, { name: "pricing_unit", label: "Đơn vị thuê", options: [{ value: "hour", label: "Giờ" }, { value: "session", label: "Buổi" }] }],
 };
 const roomReviewLabels: Record<string, string> = { pending_review: "Chờ duyệt", approved: "Đã duyệt", rejected: "Từ chối", draft: "Bản nháp" };
-export function RestAdminResources({ equipmentOnly = false }: { equipmentOnly?: boolean }) {
+export function RestAdminResources() {
   const [tab, setTab] = useState("studios"), [page, setPage] = useState(1), [query, setQuery] = useState(""), [status, setStatus] = useState(""), [reviewStatus, setReviewStatus] = useState(""), [editor, setEditor] = useState<RecordData | null>(null), [review, setReview] = useState<{ id: string; name: string; decision: "approve" | "reject" } | null>(null), [saved, setSaved] = useState(false);
-  const kind = equipmentOnly ? "equipments" : tab, idKey = kind === "studios" ? "studio_id" : kind === "rooms" ? "room_id" : "equipment_id";
+  const kind = tab, idKey = kind === "studios" ? "studio_id" : "room_id";
   const resource = useResource(queryPath(`/api/admin/${kind}`, { page, limit: 12, search: query, status, ...(kind === "rooms" ? { review_status: reviewStatus } : {}) }), resourcePage);
   return <>
-    <HostPageHeader title={equipmentOnly ? "Quản lý thiết bị" : "Studio & phòng"} description="Tài nguyên toàn hệ thống, gồm cả tài nguyên đã ẩn."/>
-    {!equipmentOnly && <div className="host-segmented">{["studios", "rooms"].map(value => <button key={value} aria-pressed={tab === value} onClick={() => { setTab(value); setPage(1); setStatus(""); setReviewStatus(""); }}>{value === "studios" ? "Studio" : "Phòng"}</button>)}</div>}
+    <HostPageHeader title="Studio & phòng" description="Tài nguyên toàn hệ thống, gồm cả tài nguyên đã ẩn."/>
+    <div className="host-segmented">{["studios", "rooms"].map(value => <button key={value} aria-pressed={tab === value} onClick={() => { setTab(value); setPage(1); setStatus(""); setReviewStatus(""); }}>{value === "studios" ? "Studio" : "Phòng"}</button>)}</div>
     <div className="host-toolbar">
       <label>Tìm tài nguyên<input value={query} onChange={e => { setQuery(e.target.value); setPage(1); }}/></label>
       <label>Trạng thái<select value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}><option value="">Tất cả</option><option value="active">Hoạt động</option><option value="inactive">Đã ẩn</option>{kind !== "studios" && <option value="maintenance">Bảo trì</option>}</select></label>
@@ -54,7 +53,7 @@ export function RestAdminResources({ equipmentOnly = false }: { equipmentOnly?: 
       {resource.data && <div className="host-table-scroll"><table className="host-table"><thead><tr><th>Tài nguyên</th><th>Thông tin</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>
         {resource.data.items.map(item => <tr key={text(item[idKey])}>
           <td><strong>{text(item.name)}</strong><small>#{text(item[idKey])} · {text(item.host_name)}</small></td>
-          <td>{kind === "studios" ? text(item.address) : kind === "rooms" ? `${text(item.area)} m² · ${text(item.capacity)} người` : `${text(item.total_quantity)} · ${hostMoney(Number(item.unit_price))} / ${text(item.pricing_unit)}`}</td>
+          <td>{kind === "studios" ? text(item.address) : `${text(item.area)} m² · ${text(item.capacity)} người`}</td>
           <td><HostStatusBadge status={text(item.status)}/>{kind === "rooms" && <small>Kiểm duyệt: {roomReviewLabels[text(item.review_status)] ?? text(item.review_status)}</small>}{kind === "rooms" && !!item.review_reason && <small>Lý do: {text(item.review_reason)}</small>}</td>
           <td><div className="host-actions"><button className="btn secondary" onClick={() => { setSaved(false); setEditor(item); }}>Chỉnh sửa {text(item.name)}</button>
             {kind === "rooms" && text(item.review_status) !== "approved" && <><button className="btn secondary" onClick={() => { setSaved(false); setReview({ id: text(item.room_id), name: text(item.name), decision: "approve" }); }}>Duyệt phòng</button><button className="btn secondary" onClick={() => { setSaved(false); setReview({ id: text(item.room_id), name: text(item.name), decision: "reject" }); }}>Từ chối</button></>}

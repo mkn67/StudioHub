@@ -6,6 +6,7 @@ namespace App\Modules\Booking;
 
 use App\Core\Db;
 use App\Exceptions\ApiException;
+use App\Modules\Promotions\PromotionApplicationService;
 use DateTimeImmutable;
 use PDO;
 
@@ -50,7 +51,7 @@ class AvailabilityService
      * @return array
      * @throws ApiException
      */
-    public function evaluate(array $request, bool $locking = false, ?PDO $pdo = null): array
+    public function evaluate(array $request, bool $locking = false, ?PDO $pdo = null, ?int $customerId = null): array
     {
         $db = $pdo ?? $this->pdo;
 
@@ -141,7 +142,7 @@ class AvailabilityService
         }
 
         // 3. Check Studio active
-        $studioStmt = $db->prepare("SELECT studio_id, name, status FROM studios WHERE studio_id = ?");
+        $studioStmt = $db->prepare("SELECT studio_id, host_id, name, status FROM studios WHERE studio_id = ?");
         $studioStmt->execute([(int) $room['studio_id']]);
         $studio = $studioStmt->fetch(PDO::FETCH_ASSOC);
         if (!$studio || $studio['status'] !== 'active') {
@@ -345,23 +346,36 @@ class AvailabilityService
             }
         }
 
-        // 8. Calculate Pricing (Section 5.2)
+        // 8. Calculate Pricing & Single-Benefit Loyalty Discounts (Section 5.2)
         $depositRate = $policy['deposit_percent'] / 100;
-        $pricing = PricingService::calculate($rate, $durationMinutes, $pricingEquipments, $depositRate);
+        $basePricing = PricingService::calculate($rate, $durationMinutes, $pricingEquipments, $depositRate);
+        $promoService = new PromotionApplicationService(null, null, null, $db);
+        $promoApplied = $promoService->applyForBooking(
+            $request,
+            $roomId,
+            (int) $studio['studio_id'],
+            (int) $studio['host_id'],
+            $basePricing,
+            $depositRate,
+            $customerId,
+            $locking,
+            $db
+        );
 
         return [
-            'room'            => $room,
-            'studio'          => $studio,
-            'policy'          => $policy,
-            'rate'            => $rate,
-            'start_time'      => $startDt->format('Y-m-d H:i:s'),
-            'end_time'        => $endDt->format('Y-m-d H:i:s'),
-            'busy_start'      => $busyStart,
-            'busy_end'        => $busyEnd,
-            'party_size'      => $partySize,
-            'duration_minutes'=> $durationMinutes,
-            'equipments_data' => $equipmentsData,
-            'pricing'         => $pricing,
+            'room'              => $room,
+            'studio'            => $studio,
+            'policy'            => $policy,
+            'rate'              => $rate,
+            'start_time'        => $startDt->format('Y-m-d H:i:s'),
+            'end_time'          => $endDt->format('Y-m-d H:i:s'),
+            'busy_start'        => $busyStart,
+            'busy_end'          => $busyEnd,
+            'party_size'        => $partySize,
+            'duration_minutes'  => $durationMinutes,
+            'equipments_data'   => $equipmentsData,
+            'pricing'           => $promoApplied['pricing'],
+            'eligible_benefits' => $promoApplied['eligible_benefits'],
         ];
     }
 }
