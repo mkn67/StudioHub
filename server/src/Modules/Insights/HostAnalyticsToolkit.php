@@ -167,10 +167,10 @@ final class HostAnalyticsToolkit
         $polStmt = $this->pdo->prepare($polSql);
         $polStmt->execute($studioId !== null ? [$hostId, $studioId] : [$hostId]);
         $pol = $polStmt->fetch(PDO::FETCH_ASSOC) ?: [];
-        if (isset($pol['min_open']) && $pol['min_open'] !== null) {
+        if (isset($pol['min_open'])) {
             $openHour = max(0, min(22, (int) $pol['min_open']));
         }
-        if (isset($pol['max_close']) && $pol['max_close'] !== null) {
+        if (isset($pol['max_close'])) {
             $closeHour = max($openHour + 1, min(24, (int) $pol['max_close']));
         }
 

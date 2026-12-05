@@ -1289,6 +1289,9 @@ class BookingService
         return $paymentStatus;
     }
 
+    /**
+     * @param-out array<int, array<string, mixed>> $createdRefunds
+     */
     private function recordSandboxRefunds(
         int $bookingId,
         string $reason,

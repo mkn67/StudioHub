@@ -961,7 +961,7 @@ final class ReportingService
             <=> [$a['host_realized_revenue'], $a['net_customer_payments'], $a['bookings'], $b['room_id']]
         );
 
-        return array_values($rooms);
+        return $rooms;
     }
 
     private function fetchStudioPerformance(string $fromDt, string $toDt, array $scope): array
@@ -1065,7 +1065,7 @@ final class ReportingService
             <=> [$a['host_realized_revenue'], $a['net_customer_payments'], $a['bookings']]
         );
 
-        return array_values($studios);
+        return $studios;
     }
 
     private function fetchHostPerformance(string $fromDt, string $toDt, array $scope): array
@@ -1105,6 +1105,6 @@ final class ReportingService
             <=> [$a['host_realized_revenue'], $a['net_customer_payments'], $a['bookings']]
         );
 
-        return array_values($byHost);
+        return $byHost;
     }
 }

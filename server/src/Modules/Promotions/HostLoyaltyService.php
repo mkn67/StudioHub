@@ -153,10 +153,10 @@ class HostLoyaltyService
 
     public function createPolicyForHost(int $hostId, array $input): array
     {
-        $studioId = isset($input['studio_id']) && $input['studio_id'] !== '' && $input['studio_id'] !== null
+        $studioId = isset($input['studio_id']) && $input['studio_id'] !== ''
             ? (int) $input['studio_id']
             : null;
-        $roomId = isset($input['room_id']) && $input['room_id'] !== '' && $input['room_id'] !== null
+        $roomId = isset($input['room_id']) && $input['room_id'] !== ''
             ? (int) $input['room_id']
             : null;
         if ($studioId !== null) {
