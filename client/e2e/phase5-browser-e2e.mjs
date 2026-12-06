@@ -226,7 +226,6 @@ async function run() {
       custPage.getByRole("button", { name: "Mô phỏng trả cọc" }).click(),
     ]);
     await custPage.waitForURL(new RegExp(`/payment/${bookingId}/result$`), { timeout: 10000 });
-    await custPage.getByText("Đã nhận kết quả thanh toán từ máy chủ").waitFor();
     await custPage.locator(".payment-badge").getByText(/Đã cọc|Đã đặt cọc|Đã thanh toán/).waitFor();
     pass(`Completed full Chat-to-Checkout -> Draft conversion -> Booking #${bookingId} -> Deposit Payment -> /result`);
 

@@ -11,6 +11,7 @@ const room = (await response.json()).data;
 const publicRoom = { ...room, room_id: 7, rules: Array.from({ length: 6 }, (_, n) => `Dòng nội quy kiểm thử ${n + 1}: giữ nguyên nội dung API.`).join("\n"), studio: { ...room.studio, is_demo_profile: false, name: "Studio kiểm thử", address: "Địa chỉ kiểm thử", phone: "+84000000000", host_name: "PRIVATE_HOST_FIXTURE", host_email: "private@example.test", host_phone: "+84999999999" } };
 const emptyRoom = { ...room, room_id: 8, power_specs: null, soundproof_level: "", rules: null, studio: { name: "Studio thiếu dữ liệu", address: "", district: "", city: "", phone: null } };
 const pricing = { total_amount: 1265432, deposit_amount: 345678, room_amount: 1200000, equipment_amount: 65432 };
+const busyDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Date.now() + 86400000));
 const checks = [], errors = [], quotes = [], creates = [];
 const browser = await chromium.launch();
 async function fixtures(context, authenticated = false) {
@@ -18,14 +19,18 @@ async function fixtures(context, authenticated = false) {
   const request = route.request(), path = new URL(request.url()).pathname;
   const ok = data => route.fulfill({ json: { status: "success", data } });
   if (path.endsWith("/auth/profile")) return authenticated ? ok({ user_id: 101, role: "customer", full_name: "Synthetic QA", email: "qa@example.test", phone: "0000000000" }) : route.fulfill({ status: 401, json: { status: "error", message: "Chưa đăng nhập" } });
-  if (/\/rooms\/\d+\/calendar$/.test(path)) return ok({ busy_slots: [{ busy_start: "2026-11-20 09:00:00", busy_end: "2026-11-20 12:30:00" }] });
+  if (/\/rooms\/\d+\/calendar$/.test(path)) return ok({ busy_slots: [{ busy_start: `${busyDate} 09:00:00`, busy_end: `${busyDate} 12:30:00` }] });
   if (/\/rooms\/\d+\/reviews$/.test(path)) return ok({ summary: { review_count: 0, average_rating: 0 }, items: [] });
   if (/\/rooms\/\d+$/.test(path)) return ok(path.endsWith("/7") ? publicRoom : path.endsWith("/8") ? emptyRoom : room);
   if (path.endsWith("/rooms")) return ok({ items: [], pagination: { total_items: 0, total_pages: 1 } });
   if (path.endsWith("/equipments")) return ok([{ equipment_id: 501, name: "Thiết bị kiểm thử", unit_price: 10000, pricing_unit: "hour", total_quantity: 2, status: "available" }]);
   if (path.endsWith("/bookings/check-availability")) {
     const body = request.postDataJSON(); quotes.push(body);
-    return ok({ available: true, start_time: body.start_time, end_time: body.end_time, busy_end: body.end_time, pricing });
+    return ok({ available: true, start_time: body.start_time, end_time: body.end_time, busy_end: body.end_time, pricing, eligible_benefits: {
+      allow_stacking: false,
+      membership: null,
+      host_loyalty: { policy_id: 22, label: "Ưu đãi khách quen kiểm thử", discount_amount: 25000, completed_bookings: 1 },
+    } });
   }
   if (path.endsWith("/bookings") && request.method() === "POST") {
     creates.push(request.postDataJSON()); await new Promise(resolve => setTimeout(resolve, 600));
@@ -61,8 +66,7 @@ try {
   await expect(dialog).toBeVisible(); expect(new URL(page.url()).pathname).toBe("/rooms/6");
   await expect(dialog.locator(".booking-rate-card")).toHaveCount(room.rates.length);
   await expect(dialog.getByRole("heading", { name: "Thiết bị thuê thêm", exact: true })).toBeVisible();
-  await dialog.getByText("Xem lịch đã bận", { exact: true }).click();
-  await expect(dialog.locator(".room-modal-calendar li")).toHaveCount(1);
+  await expect(dialog.getByRole("button", { name: `${busyDate}, có lịch bận`, exact: true })).toBeVisible();
   await expect(dialog.getByRole("link", { name: "Đăng nhập để tiếp tục", exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Tạo đơn giữ chỗ", exact: true })).toBeDisabled();
   const rect = await dialog.boundingBox(); expect(rect.x).toBeGreaterThanOrEqual(0); expect(rect.x + rect.width).toBeLessThanOrEqual(width);
@@ -80,10 +84,23 @@ try {
  await page.getByRole("button", { name: "Kiểm tra giá & lịch trống", exact: true }).click();
  const dialog = page.getByRole("dialog", { name: "Đặt lịch Studio", exact: true });
  await dialog.locator(".booking-rate-card input").nth(1).check();
- await dialog.getByLabel("Số lượng Thiết bị kiểm thử", { exact: true }).fill("1");
+ const quantity = dialog.getByRole("spinbutton", { name: "Số lượng Thiết bị kiểm thử", exact: true });
+ const minus = dialog.getByRole("button", { name: "Giảm số lượng Thiết bị kiểm thử", exact: true });
+ const plus = dialog.getByRole("button", { name: "Tăng số lượng Thiết bị kiểm thử", exact: true });
+ await expect(minus).toBeDisabled();
+ await plus.dblclick();
+ await expect(quantity).toHaveValue("2");
+ await expect(plus).toBeDisabled();
+ await minus.click();
+ await expect(quantity).toHaveValue("1");
+ await quantity.fill("8");
+ await expect(quantity).toHaveValue("2");
+ await quantity.fill("1");
  await expect.poll(() => quotes.at(-1)?.equipments).toEqual([{ equipment_id: 501, quantity: 1 }]);
  expect(quotes.at(-1).room_id).toBe(room.room_id); expect(quotes.at(-1).rate_id).toBe(room.rates[1].rate_id);
  await expect(dialog.locator(".booking-total")).toContainText("1.265.432");
+ await expect(dialog.getByText("Ưu đãi khách quen kiểm thử")).toHaveCount(0);
+ await expect(dialog.getByRole("heading", { name: "Ưu đãi thành viên" })).toHaveCount(0);
  const submit = dialog.getByRole("button", { name: "Tạo đơn giữ chỗ", exact: true });
  await expect(submit).toBeEnabled(); await submit.click();
  expect(creates.length).toBe(0); // Native confirmation checkbox still blocks submission.
