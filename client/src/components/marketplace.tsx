@@ -127,7 +127,7 @@ export function Home() {
                   <span className="hero-emphasis motion-line"><span className="motion-line-text">Rõ lịch, rõ giá.</span></span>
           </h1>
           <p>
-            Xem diện tích, thiết bị đi kèm, lịch trống thực tế và đặt giữ chỗ theo giờ hoặc theo buổi.
+            Tìm Studio nhanh chóng, thông tin minh bạch, uy tín. Hoạt động 24/24
           </p>
           </div>
           <form
@@ -195,11 +195,6 @@ export function Home() {
           <div>
             <h2 id="home-categories-title">Các loại Studio phổ biến</h2>
           </div>
-          <p className="muted">
-            Từ những khung hình đầu tiên đến bản thu cuối cùng.
-            <br />
-            Chọn không gian theo cách bạn sáng tạo.
-          </p>
         </div>
         <div className="space-category-groups" ref={categoryMotion}>
           {orderedGroups.map(group => {
@@ -232,7 +227,7 @@ export function Home() {
       <section className="section container">
         <div className="section-head">
           <div>
-            <h2>Không gian nổi bật</h2>
+            <h2>Studio được đánh giá cao</h2>
             <p className="muted">
               {backendEnabled ? "Xem giá, tiện ích và chọn phòng phù hợp với buổi sáng tạo của bạn." : "Những phòng Studio trong bộ dữ liệu minh họa."}
             </p>

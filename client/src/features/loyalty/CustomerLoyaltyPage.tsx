@@ -126,7 +126,7 @@ export function CustomerLoyaltyPage() {
                 ))}
               </div>
               <p className="host-help" style={{ marginTop: "0.85rem" }}>
-                Quy đổi tích điểm: mỗi {money(s.vnd_per_point)} chi tiêu hợp lệ nhận 1 điểm khi đơn hoàn thành. Ngoài ưu đãi hạng thành viên, bạn có thể nhận thêm ưu đãi khách quen riêng tại từng Studio quay lại nhiều lần.
+                Quy đổi tích điểm: mỗi {money(s.vnd_per_point)} chi tiêu hợp lệ nhận 1 điểm khi đơn hoàn thành.
               </p>
               <Link className="btn secondary" href="/rooms" style={{ marginTop: "0.5rem" }}>
                 Khám phá phòng Studio <ArrowUpRight size={16} />

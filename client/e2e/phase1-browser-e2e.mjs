@@ -152,12 +152,13 @@ async function run() {
       custPage.getByRole("button", { name: "Mô phỏng trả cọc" }).click(),
     ]);
     await custPage.waitForURL(new RegExp(`/payment/${idA}/result$`), { timeout: 10000 });
-    await custPage.getByText("Đã nhận kết quả thanh toán từ máy chủ").waitFor();
-    pass("Scenario A: Deposit payment redirected to /result with server confirmation");
+    await custPage.locator(".payment-badge").getByText(/Đã cọc|Đã đặt cọc/).waitFor();
+    assert.equal(await custPage.getByText("Đã nhận kết quả thanh toán từ máy chủ").count(), 0);
+    pass("Scenario A: Deposit payment redirected to /result with the payment status badge");
 
     await custPage.reload({ waitUntil: "networkidle" });
-    await custPage.getByText("Đã nhận kết quả thanh toán từ máy chủ").waitFor();
     await custPage.locator(".payment-badge").getByText(/Đã cọc|Đã đặt cọc/).waitFor();
+    assert.equal(await custPage.getByText("Đã nhận kết quả thanh toán từ máy chủ").count(), 0);
     pass("Scenario A: /payment/{id}/result state persisted across full browser reload");
 
     await custPage.getByRole("link", { name: "Xem chi tiết đơn" }).click();

@@ -3656,9 +3656,17 @@ tbody tr:hover {
 .booking-help { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .booking-range { margin-bottom: 0; padding: 12px 14px; background: var(--surface-muted); border-radius: 8px; font-weight: 600; }
 .booking-equipment-list { display: grid; gap: 10px; }
-.booking-equipment-row { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 12px 0; border-bottom: 1px solid var(--line); }
-.booking-equipment-row span { display: grid; gap: 4px; }
-.booking-equipment-row input { width: 82px; flex: none; }
+.booking-equipment-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 15px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.booking-equipment-row > span { display: grid; flex: 1 1 140px; gap: 4px; min-width: 0; }
+.booking-equipment-quantity { display: inline-grid; grid-template-columns: 44px 48px 44px; border: 1px solid var(--control-border); border-radius: var(--radius-utility); background: var(--surface); }
+.booking-equipment-quantity > button { display: grid; min-height: 44px; place-items: center; padding: 0; border: 0; background: var(--surface-subtle); color: var(--ink); cursor: pointer; }
+.booking-equipment-quantity > button:first-child { border-right: 1px solid var(--line); border-radius: var(--radius-utility) 0 0 var(--radius-utility); }
+.booking-equipment-quantity > button:last-child { border-left: 1px solid var(--line); border-radius: 0 var(--radius-utility) var(--radius-utility) 0; }
+.booking-equipment-quantity > button:hover:not(:disabled) { background: var(--brand-wash); color: var(--brand-text); }
+.booking-equipment-quantity > button:disabled { color: var(--muted); opacity: .5; cursor: default; }
+.booking-equipment-quantity > input[type="number"] { appearance: textfield; padding: 0 4px; border: 0; border-radius: 0; text-align: center; font-variant-numeric: tabular-nums; }
+.booking-equipment-quantity > input::-webkit-inner-spin-button, .booking-equipment-quantity > input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.booking-equipment-quantity > :focus-visible { outline-offset: -3px; }
 .booking-quote { position: sticky; top: 20px; display: grid; gap: 14px; }
 .booking-quote > p, .booking-quote h2 { margin: 0; }
 .booking-quote-range { padding: 12px; background: var(--surface-muted); line-height: 1.6; }

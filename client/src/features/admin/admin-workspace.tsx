@@ -1,12 +1,11 @@
 "use client";
 import Link from "next/link";
 import { adminOverview, text } from "@/services/api/management";
-import { LayoutDashboard, Users, UserCheck, ShieldCheck, Building2, ReceiptText, ScrollText, Settings, BarChart3, ClipboardList, ArrowUpRight, DoorOpen, Award } from "lucide-react";
+import { LayoutDashboard, Users, UserCheck, ShieldCheck, Building2, ReceiptText, ScrollText, Settings, BarChart3, ClipboardList, ArrowUpRight, DoorOpen } from "lucide-react";
 import { ManagementWorkspace, type WorkspaceNavGroup } from "@/features/workspace/management-workspace";
 import { WorkspaceSettings } from "@/features/workspace/workspace-settings";
 import { HostPageHeader, HostPanel, HostKpi, HostEmptyState, HostResourceState } from "@/features/host/host-ui";
 import { HostBookings, HostReports } from "@/features/host/host-activity";
-import { AdminLoyaltyPage } from "./admin-loyalty";
 import { useResource } from "@/services/api/use-resource";
 import type { ApiBooking } from "@/services/api/contracts";
 import { formatApiTime, bookingLabels, paymentStatusLabels, refundStatusLabels } from "@/services/api/contracts";
@@ -18,7 +17,7 @@ const groups: WorkspaceNavGroup[] = [
   { label: "Tổng quan", links: [{ path: "", label: "Tổng quan", icon: LayoutDashboard }] },
   { label: "Quản lý người dùng", links: [{ path: "users", label: "Tài khoản", icon: Users }, { path: "host-requests", label: "Xét duyệt đối tác", icon: UserCheck }, { path: "roles", label: "Phân quyền", icon: ShieldCheck }] },
   { label: "Quản lý tài nguyên", links: [{ path: "studios", label: "Studio & phòng", icon: Building2 }] },
-  { label: "Vận hành", links: [{ path: "bookings", label: "Giám sát đơn thuê", icon: ClipboardList }, { path: "refunds", label: "Ngoại lệ hoàn tiền", icon: ReceiptText }, { path: "loyalty", label: "Hạng thành viên & Điểm", icon: Award }, { path: "audit-logs", label: "Nhật ký hoạt động", icon: ScrollText }] },
+  { label: "Vận hành", links: [{ path: "bookings", label: "Giám sát đơn thuê", icon: ClipboardList }, { path: "refunds", label: "Ngoại lệ hoàn tiền", icon: ReceiptText }, { path: "audit-logs", label: "Nhật ký hoạt động", icon: ScrollText }] },
   { label: "Không gian làm việc", links: [{ path: "reports", label: "Báo cáo", icon: BarChart3 }, { path: "settings", label: "Cài đặt", icon: Settings }] },
 ];
 function AdminOverview() {
@@ -132,7 +131,7 @@ function AdminBookingDetail({ id }: { id: string }) {
   return <><HostPageHeader title="Chi tiết đơn thuê" description="Thông tin giám sát đơn thuê, chỉ xem." action={<Link className="btn secondary" href="/admin/bookings">Về danh sách</Link>}/><HostResourceState resource={booking}/>{b && <HostPanel title={b.booking_code} description={b.room_name}><div className="workspace-module-context"><div><strong>{bookingLabels[b.status] ?? b.status}</strong>{b.payment_status && <p>Thanh toán: {paymentStatusLabels[b.payment_status] ?? b.payment_status}</p>}<p>{formatApiTime(b.start_time)} – {formatApiTime(b.end_time)}</p></div><div><strong>Tổng: {hostMoney(b.total_amount)}</strong><p>Tiền cọc: {hostMoney(b.deposit_amount)}</p></div><div><strong>Giao dịch được ghi nhận</strong>{b.payments?.length ? b.payments.map(payment => <p key={payment.payment_id}>{payment.payment_type} · {hostMoney(payment.amount)} · {payment.status}</p>) : <p>Chưa có giao dịch.</p>}{!!b.refunds?.length && <><strong style={{ display: "block", marginTop: "0.75rem" }}>Hoàn tiền</strong>{b.refunds.map(ref => <p key={ref.refund_id}>{ref.transaction_code} · {hostMoney(ref.amount)} · {refundStatusLabels[ref.status] ?? ref.status} · {ref.reason}</p>)}</>}</div></div></HostPanel>}</>;
 }
 export function AdminWorkspace({ segments }: { segments: string[] }) {
-  const path = segments[0] === "analytics" ? "reports" : segments[0] === "promotions" ? "loyalty" : segments[0] ?? "";
+  const path = segments[0] === "analytics" ? "reports" : segments[0] ?? "";
   let content;
   if (!path) content = <AdminOverview/>;
   else if (path === "users" || path === "roles") content = <AdminUsers key={path} permissions={path === "roles"}/>;
@@ -140,7 +139,6 @@ export function AdminWorkspace({ segments }: { segments: string[] }) {
   else if (path === "studios") content = <AdminWorkspaceResources/>;
   else if (path === "equipments") content = <HostPanel title="Phạm vi quản lý thiết bị" description="Thiết bị thuộc quyền quản lý trực tiếp của từng Chủ Studio."><HostEmptyState title="Quản lý thiết bị thuộc quyền Chủ Studio" description="Quản trị viên chỉ đối soát dữ liệu qua báo cáo và giám sát đơn thuê; việc tạo, sửa hoặc ngừng cung cấp thiết bị được thực hiện trong không gian làm việc của Chủ Studio." action={<Link className="btn secondary" href="/admin/studios">Về Studio & phòng</Link>}/></HostPanel>;
   else if (path === "host-requests") content = <AdminApplications/>;
-  else if (path === "loyalty") content = <AdminLoyaltyPage/>;
   else if (path === "audit-logs") content = <AdminAuditLogs/>;
   else if (path === "refunds") content = <AdminRefundExceptions/>;
   else if (path === "reports") content = <HostReports role="admin"/>;

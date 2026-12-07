@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Minus, Plus } from "lucide-react";
 import { useApiSession } from "@/components/api-session";
 import { ApiMessage, useApiAction } from "@/components/api-ui";
 import { apiRequest, ApiError } from "@/services/api/client";
@@ -54,6 +55,10 @@ function monthGrid(month: string) {
 function shiftMonth(month: string, amount: number) {
     const [year, monthNumber] = month.split("-").map(Number);
     return new Date(Date.UTC(year, monthNumber - 1 + amount, 1)).toISOString().slice(0, 7);
+}
+
+function clampEquipmentQuantity(quantity: number, limit: number) {
+    return Number.isFinite(quantity) ? Math.max(0, Math.min(limit, Math.trunc(quantity))) : 0;
 }
 
 function suggestAvailableStarts(
@@ -114,16 +119,19 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
     const [calendarMonth, setCalendarMonth] = useState(() => defaultDate.slice(0, 7));
     const action = useApiAction();
     const r = room.data;
+    const rentableEquipment = (equipment.data ?? []).filter(item => ["available", "active"].includes(item.status));
     const bounds = monthBounds(calendarMonth);
     const calendar = useResource<CalendarData>(r ? `/api/rooms/${encodeURIComponent(id)}/calendar?from=${bounds.from}&to=${bounds.to}` : null);
     const values: Record<string, string> = {
         date: defaultDate, time: "09:00", units: String(r?.rates?.[0]?.minimum_units ?? 1), party_size: "1",
-        rate_id: String(r?.rates?.[0]?.rate_id ?? ""), benefit_type: "none", host_loyalty_policy_id: "", ...selection
+        rate_id: String(r?.rates?.[0]?.rate_id ?? ""), benefit_type: "none", ...selection
     };
     const rate = r?.rates?.find(item => item.rate_id === Number(values.rate_id));
     const units = Number(values.units);
     const selectionKey = JSON.stringify(values);
     const currentQuote = quote?.key === selectionKey ? quote.value : null;
+    const membershipOffer = quote?.value.eligible_benefits?.membership;
+    const membershipDiscount = currentQuote?.eligible_benefits?.membership?.discount_amount;
     const currentQuoteError = quoteError?.key === selectionKey ? quoteError.message : "";
     const quoting = quotingKey === selectionKey;
     const change = (key: string, value: string) => {
@@ -148,34 +156,17 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
     }));
     const payload = () => {
         if (!r || !rate) throw new Error("Phòng chưa có bảng giá khả dụng.");
-        const benefitType = values.benefit_type;
-        const base: {
-            room_id: number;
-            rate_id: number;
-            start_time: string;
-            end_time: string;
-            party_size: number;
-            equipments: { equipment_id: number; quantity: number }[];
-            benefit_type?: "membership" | "host_loyalty" | "none";
-            host_loyalty_policy_id?: number;
-        } = {
+        return {
             room_id: r.room_id,
             rate_id: rate.rate_id,
             ...rentalRange(values.date, values.time, units, rate),
             party_size: Number(values.party_size),
-            equipments: (equipment.data ?? [])
-                .filter(item => ["available", "active"].includes(item.status) && Number(values[`equipment:${item.equipment_id}`]) > 0)
-                .map(item => ({ equipment_id: item.equipment_id, quantity: Number(values[`equipment:${item.equipment_id}`]) }))
+            equipments: rentableEquipment.map(item => ({
+                equipment_id: item.equipment_id,
+                quantity: clampEquipmentQuantity(Number(values[`equipment:${item.equipment_id}`]), item.total_quantity),
+            })).filter(item => item.quantity > 0),
+            benefit_type: values.benefit_type === "membership" ? "membership" : "none",
         };
-        if (benefitType === "none") {
-            base.benefit_type = "none";
-        } else if (benefitType === "membership") {
-            base.benefit_type = "membership";
-        } else if (benefitType === "host_loyalty" && Number(values.host_loyalty_policy_id) > 0) {
-            base.benefit_type = "host_loyalty";
-            base.host_loyalty_policy_id = Number(values.host_loyalty_policy_id);
-        }
-        return base;
     };
     let preview = "";
     try {
@@ -209,7 +200,6 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                 party_size: number;
                 equipments: { equipment_id: number; quantity: number }[];
                 benefit_type?: string;
-                host_loyalty_policy_id?: number | null;
                 previous_quote?: { total_amount?: number; rental_units?: number } | null;
                 current_quote?: { total_amount?: number; rental_units?: number } | null;
                 price_changed?: boolean;
@@ -222,14 +212,14 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                     if (!active) return;
                     const unitsValue = data.current_quote?.rental_units ?? data.previous_quote?.rental_units ?? 1;
                     const draftDate = data.start_time.slice(0, 10);
+                    const usesRetiredBenefit = data.benefit_type === "host_loyalty";
                     const nextSelection: Record<string, string> = {
                         rate_id: String(data.rate_id),
                         date: draftDate,
                         time: data.start_time.slice(11, 16),
                         units: String(Math.max(1, Number(unitsValue) || 1)),
                         party_size: String(Math.max(1, Number(data.party_size) || 1)),
-                        benefit_type: data.benefit_type === "membership" || data.benefit_type === "host_loyalty" ? data.benefit_type : "none",
-                        host_loyalty_policy_id: data.host_loyalty_policy_id ? String(data.host_loyalty_policy_id) : "",
+                        benefit_type: data.benefit_type === "membership" ? "membership" : "none",
                     };
                     for (const eq of data.equipments ?? []) {
                         if (eq && Number(eq.equipment_id) > 0 && Number(eq.quantity) > 0) {
@@ -241,10 +231,10 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                     setServerDraftId(data.draft_id);
                     setDraftBanner({
                         status: "ready",
-                        notice: data.availability_notice,
-                        liveAvailable: data.live_available !== false,
+                        notice: usesRetiredBenefit ? "Lịch trống và giá sẽ được kiểm tra lại theo lựa chọn hiện tại." : data.availability_notice,
+                        liveAvailable: usesRetiredBenefit ? undefined : data.live_available !== false,
                         unavailabilityReason: data.unavailability_reason ?? null,
-                        priceChanged: Boolean(data.price_changed),
+                        priceChanged: !usesRetiredBenefit && Boolean(data.price_changed),
                         previousTotal: Number(data.previous_quote?.total_amount ?? 0),
                         currentTotal: Number(data.current_quote?.total_amount ?? 0),
                         alternatives: data.alternatives ?? [],
@@ -270,7 +260,8 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                 const draft: unknown = JSON.parse(window.sessionStorage.getItem(draftKey) ?? "{}");
                 if (draft && typeof draft === "object" && !Array.isArray(draft)) {
                     const restored = Object.fromEntries(Object.entries(draft).filter(([key, value]) =>
-                        /^(date|time|units|party_size|rate_id|benefit_type|host_loyalty_policy_id|equipment:\d+)$/.test(key) && typeof value === "string"
+                        typeof value === "string" && (/^(date|time|units|party_size|rate_id|equipment:\d+)$/.test(key)
+                            || (key === "benefit_type" && value === "membership"))
                     ));
                     setSelection(restored);
                     if (typeof restored.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(restored.date)) setCalendarMonth(restored.date.slice(0, 7));
@@ -481,16 +472,31 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                 <section className="surface booking-step">
                     <div className="booking-step-title"><span>03</span><div><h2>Thiết bị thuê thêm</h2><p>Chọn số lượng; tiền thiết bị sẽ hiện trong báo giá.</p></div></div>
                     <div className="booking-equipment-list">
-                        {equipment.data?.filter(item => ["available", "active"].includes(item.status)).map(item =>
-                            <label className="booking-equipment-row" key={item.equipment_id}>
-                                <span><strong>{item.name}</strong><small>{money(item.unit_price)} / {unitLabels[item.pricing_unit] ?? item.pricing_unit} · còn {item.total_quantity}</small></span>
-                                <input aria-label={`Số lượng ${item.name}`} type="number" min={0}
-                                    max={item.total_quantity} step={1}
-                                    value={values[`equipment:${item.equipment_id}`] ?? "0"}
-                                    onChange={event => change(`equipment:${item.equipment_id}`, event.target.value)}/>
-                            </label>
-                        )}
-                        {equipment.data?.length === 0 && <p>Studio chưa có thiết bị cho thuê thêm.</p>}
+                        {rentableEquipment.map(item => {
+                            const key = `equipment:${item.equipment_id}`;
+                            const limit = item.total_quantity;
+                            const quantity = clampEquipmentQuantity(Number(values[key]), limit);
+                            const adjust = (delta: number) => setSelection(previous => {
+                                const current = clampEquipmentQuantity(Number(previous[key]), limit);
+                                return { ...previous, [key]: String(clampEquipmentQuantity(current + delta, limit)) };
+                            });
+                            return <div className="booking-equipment-row" key={item.equipment_id}>
+                                <span><strong>{item.name}</strong><small>{money(item.unit_price)} / {unitLabels[item.pricing_unit] ?? item.pricing_unit} · còn {limit}</small></span>
+                                <div className="booking-equipment-quantity">
+                                    <button type="button" aria-label={`Giảm số lượng ${item.name}`} disabled={quantity <= 0} onClick={() => adjust(-1)}>
+                                        <Minus size={18} aria-hidden="true"/>
+                                    </button>
+                                    <input aria-label={`Số lượng ${item.name}`} type="number" inputMode="numeric" min={0} max={limit} step={1}
+                                        value={values[key] === "" ? "" : quantity}
+                                        onChange={event => change(key, event.target.value === "" ? "" : String(clampEquipmentQuantity(event.target.valueAsNumber, limit)))}
+                                        onBlur={event => { if (event.target.value === "") change(key, "0"); }}/>
+                                    <button type="button" aria-label={`Tăng số lượng ${item.name}`} disabled={quantity >= limit} onClick={() => adjust(1)}>
+                                        <Plus size={18} aria-hidden="true"/>
+                                    </button>
+                                </div>
+                            </div>;
+                        })}
+                        {equipment.data && rentableEquipment.length === 0 && <p>Studio chưa có thiết bị cho thuê thêm.</p>}
                     </div>
                 </section>
 
@@ -507,44 +513,31 @@ export function BackendBookingWizard({ id, embedded = false }: { id: string; emb
                     </> : <p>Đặt phòng cần tài khoản khách hàng. <Link href={`/login?returnTo=${encodeURIComponent(`/rooms/${id}/book`)}`}>Đăng nhập để tiếp tục</Link>.</p>}
                 </section>
 
-                <section className="surface booking-step">
-                    <div className="booking-step-title"><span>05</span><div><h2>Ưu đãi thành viên &amp; Khách quen</h2><p>Mỗi đơn áp dụng tối đa một ưu đãi có lợi nhất trên tiền phòng; không cộng dồn.</p></div></div>
-                    {session.user?.role === "customer" ? (
+                {session.user?.role === "customer" && (membershipOffer || values.benefit_type === "membership") && (
+                    <section className="surface booking-step">
+                        <div className="booking-step-title"><span>05</span><div><h2>Ưu đãi thành viên</h2><p>Giảm trên tiền thuê phòng.</p></div></div>
                         <div className="actions" style={{ flexWrap: "wrap", gap: "0.65rem" }}>
                             <button
                                 type="button"
                                 className={values.benefit_type === "none" ? "btn" : "btn secondary"}
-                                onClick={() => setSelection(prev => ({ ...prev, benefit_type: "none", host_loyalty_policy_id: "" }))}
+                                aria-pressed={values.benefit_type === "none"}
+                                onClick={() => change("benefit_type", "none")}
                             >
                                 Không dùng ưu đãi
                             </button>
-                            {currentQuote?.eligible_benefits?.membership && (
+                            {membershipOffer && (
                                 <button
                                     type="button"
                                     className={values.benefit_type === "membership" ? "btn" : "btn secondary"}
-                                    onClick={() => setSelection(prev => ({ ...prev, benefit_type: "membership", host_loyalty_policy_id: "" }))}
+                                    aria-pressed={values.benefit_type === "membership"}
+                                    onClick={() => change("benefit_type", "membership")}
                                 >
-                                    Dùng {currentQuote.eligible_benefits.membership.label} (-{money(currentQuote.eligible_benefits.membership.discount_amount)})
-                                </button>
-                            )}
-                            {currentQuote?.eligible_benefits?.host_loyalty && (
-                                <button
-                                    type="button"
-                                    className={values.benefit_type === "host_loyalty" ? "btn" : "btn secondary"}
-                                    onClick={() => {
-                                        const pol = currentQuote.eligible_benefits?.host_loyalty;
-                                        if (!pol) return;
-                                        setSelection(prev => ({ ...prev, benefit_type: "host_loyalty", host_loyalty_policy_id: String(pol.policy_id) }));
-                                    }}
-                                >
-                                    Dùng {currentQuote.eligible_benefits.host_loyalty.label} (-{money(currentQuote.eligible_benefits.host_loyalty.discount_amount)})
+                                    Dùng {membershipOffer.label}{membershipDiscount != null && ` (-${money(membershipDiscount)})`}
                                 </button>
                             )}
                         </div>
-                    ) : (
-                        <p>Đăng nhập tài khoản khách hàng để xem ưu đãi hạng thành viên và ưu đãi khách quen tại Studio này.</p>
-                    )}
-                </section>
+                    </section>
+                )}
             </div>
 
             <aside className="surface booking-quote">
@@ -726,11 +719,7 @@ export function BackendBookingDetail({ id, host = false, payment = false, paymen
             };
         }
         if (["deposit_paid", "partially_paid", "paid", "partially_refunded", "refunded"].includes(paymentStatus)) {
-            return {
-                tone: "success",
-                title: "Đã nhận kết quả thanh toán từ máy chủ",
-                detail: `Trạng thái đơn: ${bookingLabels[b.status] ?? b.status} · Trạng thái thanh toán: ${paymentStatusLabels[paymentStatus] ?? paymentStatus}.`,
-            };
+            return null;
         }
         return {
             tone: "info",
@@ -753,7 +742,7 @@ export function BackendBookingDetail({ id, host = false, payment = false, paymen
         </div>
       </div>
       <ApiMessage loading={booking.loading} error={booking.error || action.error}/>
-      {paymentNotice && <p className="note" role={paymentNotice.tone === "error" ? "alert" : "status"}>{paymentNotice.text}</p>}
+      {paymentNotice && (!paymentResult || paymentNotice.tone !== "success") && <p className="note" role={paymentNotice.tone === "error" ? "alert" : "status"}>{paymentNotice.text}</p>}
       {resultSummary && <div className="surface booking-detail-card" role="status" style={{ marginBottom: "1rem" }}>
         <strong>{resultSummary.title}</strong>
         <p style={{ marginBottom: 0 }}>{resultSummary.detail}</p>

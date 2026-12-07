@@ -69,12 +69,9 @@ export function AdminUsers({ permissions = false }: { permissions?: boolean }) {
   return <>
     <HostPageHeader title={permissions ? "Vai trò & phân quyền" : "Quản lý tài khoản"} description={permissions ? "Xem vai trò tài khoản và các thao tác phân công hiện được hỗ trợ." : "Tra cứu và quản lý tài khoản trong hệ thống."}/>
     <HostResourceState resource={catalog}/>
-    {permissions && <>
-      <div className="workspace-role-explanation">
-        {catalog.data?.map(item => <div key={text(item.role_id)}><ShieldCheck size={22}/><h2>{text(item.role_name)}</h2><p>{text(item.description)}</p></div>)}
-      </div>
-      <HostPanel title="Phạm vi phân quyền hiện tại"><p>Danh mục vai trò do máy chủ cung cấp. API chưa trả ma trận quyền chi tiết hoặc hỗ trợ tạo vai trò.</p></HostPanel>
-    </>}
+    {permissions && <div className="workspace-role-explanation">
+      {catalog.data?.map(item => <div key={text(item.role_id)}><ShieldCheck size={22}/><h2>{text(item.role_name)}</h2><p>{text(item.description)}</p></div>)}
+    </div>}
     <form className="workspace-admin-filters" onSubmit={event => { event.preventDefault(); setQuery(new URLSearchParams(draft).toString()); setPage(1); }}>
       <label>Tìm tài khoản<input aria-label="Tìm tài khoản" name="search" placeholder="Tên, email hoặc số điện thoại" value={draft.search} onChange={event => setDraft({ ...draft, search: event.target.value })}/></label>
       <label>Vai trò<select aria-label="Vai trò" value={draft.role} onChange={event => setDraft({ ...draft, role: event.target.value })}><option value="">Tất cả vai trò</option>{Object.entries(roles).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
