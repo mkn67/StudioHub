@@ -28,7 +28,7 @@ async function fixtures(context, authenticated = false) {
     const body = request.postDataJSON(); quotes.push(body);
     return ok({ available: true, start_time: body.start_time, end_time: body.end_time, busy_end: body.end_time, pricing, eligible_benefits: {
       allow_stacking: false,
-      membership: null,
+      membership: { tier_code: "PLATINUM", label: "Ưu đãi hạng Bạch kim (7%)", discount_amount: 49000 },
       host_loyalty: { policy_id: 22, label: "Ưu đãi khách quen kiểm thử", discount_amount: 25000, completed_bookings: 1 },
     } });
   }
@@ -79,6 +79,10 @@ try {
   await context.close();
  }
  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" }); await fixtures(context, true);
+ await context.addInitScript(() => {
+  const key = "studiohub.api-booking-draft.6";
+  if (sessionStorage.getItem(key) === null) sessionStorage.setItem(key, JSON.stringify({ benefit_type: "membership" }));
+ });
  const page = await context.newPage(); page.on("pageerror", e => errors.push(e.message));
  await page.goto(base + "/rooms/6");
  await page.getByRole("button", { name: "Kiểm tra giá & lịch trống", exact: true }).click();
@@ -98,9 +102,11 @@ try {
  await quantity.fill("1");
  await expect.poll(() => quotes.at(-1)?.equipments).toEqual([{ equipment_id: 501, quantity: 1 }]);
  expect(quotes.at(-1).room_id).toBe(room.room_id); expect(quotes.at(-1).rate_id).toBe(room.rates[1].rate_id);
+ expect(quotes.at(-1).benefit_type).toBe("none");
  await expect(dialog.locator(".booking-total")).toContainText("1.265.432");
  await expect(dialog.getByText("Ưu đãi khách quen kiểm thử")).toHaveCount(0);
  await expect(dialog.getByRole("heading", { name: "Ưu đãi thành viên" })).toHaveCount(0);
+ await expect(dialog.getByRole("button", { name: /Bạch kim|Không dùng ưu đãi/ })).toHaveCount(0);
  const submit = dialog.getByRole("button", { name: "Tạo đơn giữ chỗ", exact: true });
  await expect(submit).toBeEnabled(); await submit.click();
  expect(creates.length).toBe(0); // Native confirmation checkbox still blocks submission.
@@ -110,6 +116,7 @@ try {
  await dialog.locator("form").evaluate(form => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
  await expect(dialog).toContainText("Không tạo đơn thật trong kiểm thử giao diện.");
  expect(creates.length).toBe(1); expect(creates[0].rate_id).toBe(room.rates[1].rate_id);
+ expect(creates[0].benefit_type).toBe("none");
  await page.keyboard.press("Escape"); await expect(dialog).toHaveCount(0);
  checks.push("Original REST quote mapping, package/equipment selection, returned money, creation validation and duplicate guard with fixtures; zero real mutations");
  await page.goto(base + "/rooms/7");

@@ -3751,6 +3751,10 @@ tbody tr:hover {
 .booking-detail-summary { position: sticky; top: 108px; border-radius: 16px; box-shadow: var(--shadow-soft-md); }
 .booking-detail-summary h2 { margin: 0 0 18px; font-size: 20px; }
 .booking-summary-actions { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); display: grid; gap: 12px; }
+.booking-payment-options { display: grid; gap: 4px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.booking-payment-options label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; min-height: 44px; margin: 0; gap: 10px; cursor: pointer; }
+.booking-payment-options label > input[type="radio"] { width: 18px; height: 18px; min-width: 18px; min-height: 18px; margin: 0; padding: 0; cursor: pointer; }
+.booking-payment-options strong { text-align: right; font-variant-numeric: tabular-nums; }
 .booking-sandbox-note { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.55; }
 .booking-summary-buttons { display: grid; gap: 10px; margin-top: 0; }
 

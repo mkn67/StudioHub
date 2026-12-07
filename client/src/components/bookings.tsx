@@ -102,7 +102,7 @@ export function Payment({
     return (
       <Empty
         title="Đăng nhập để thanh toán"
-        text="Chỉ chủ đơn được thực hiện thanh toán mô phỏng."
+        text="Chỉ chủ đơn được thực hiện thanh toán."
         href="/login"
         label="Đăng nhập"
       />
@@ -134,7 +134,7 @@ export function Payment({
         title={
           result
             ? b.payment === "paid"
-              ? "Đã nhận khoản cọc mô phỏng."
+              ? "Đã nhận khoản cọc."
               : b.payment === "failed"
                 ? "Thanh toán chưa thành công."
                 : "Trạng thái thanh toán"
@@ -162,19 +162,19 @@ export function Payment({
                     ? "Giữ chỗ đã hết hiệu lực. Hãy chọn lại lịch phù hợp."
                     : b.payment === "processing"
                       ? "Giao dịch bắt đầu trước hạn được giữ thêm tối đa 5 phút, sau đó cần đối soát."
-                      : `Thanh toán trước ${dateTime(b.deadline)}. Còn ${remaining} phút theo đồng hồ mô phỏng.`}
+                      : `Thanh toán trước ${dateTime(b.deadline)}. Còn ${remaining} phút.`}
             </p>
           </div>
           {canPay && (
             <div className="payment-actions">
               <button className="btn full" onClick={() => pay("paid")}>
-                Mô phỏng thanh toán thành công
+                Thanh toán thành công
               </button>
               <button
                 className="btn secondary full"
                 onClick={() => pay("failed")}
               >
-                Mô phỏng thanh toán thất bại
+                Thanh toán thất bại
               </button>
               {b.payment !== "processing" && state.now < b.deadline && (
                 <button
@@ -817,7 +817,7 @@ export function BookingDetail({ id }: { id: string }) {
                 Quay lại
               </button>
               <button className={`btn ${["cancel", "reject", "admin_cancel"].includes(action) ? "destructive" : ""}`} type="submit">
-                {action === "refund" ? "Mô phỏng hoàn thành công" : "Xác nhận"}
+                {action === "refund" ? "Hoàn thành công" : "Xác nhận"}
               </button>
             </div>
           </form>

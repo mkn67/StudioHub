@@ -47,8 +47,8 @@ export function HostFinancePage() {
   return (
     <>
       <HostPageHeader
-        title="Số dư & hoàn tiền (Mô phỏng)"
-        description="Sổ cái tài chính mô phỏng của Host: theo dõi số dư khả dụng, khoản chờ quyết toán, doanh thu và hoàn tiền."
+        title="Số dư & hoàn tiền"
+        description="Sổ cái tài chính của Host: theo dõi số dư khả dụng, khoản chờ quyết toán, doanh thu và hoàn tiền."
         action={<button className="btn secondary" onClick={reloadAll}><RefreshCw size={17}/>Làm mới</button>}
       />
 
@@ -62,7 +62,7 @@ export function HostFinancePage() {
               value={hostMoney(s.available_balance)}
               icon={<Wallet size={23} />}
               tone={s.available_balance < 0 ? "yellow" : "mint"}
-              detail="Doanh thu đã quyết toán (mô phỏng)"
+              detail="Doanh thu đã quyết toán"
             />
             <HostKpi
               label="Chờ quyết toán"

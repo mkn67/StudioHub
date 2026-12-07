@@ -44,7 +44,7 @@ export function Auth({
         <p className="muted">
           {host
             ? `Bước ${step}/3 · Hồ sơ đối tác`
-            : demoMode ? "Chọn tài khoản để khám phá bản mô phỏng." : "Đăng nhập an toàn bằng tài khoản StudioHub."}
+            : demoMode ? "Chọn tài khoản để khám phá." : "Đăng nhập an toàn bằng tài khoản StudioHub."}
         </p>
         {!demoMode && !host ? (
           <form onSubmit={async event => {
@@ -221,7 +221,7 @@ export function Auth({
               mật khẩu hoặc thông tin nhạy cảm.
             </p>
             <button className="btn full">
-              Tạo tài khoản mô phỏng
+              Tạo tài khoản
               <ArrowRight size={17} />
             </button>
             <p className="small-text" style={{ marginTop: 20 }}>
