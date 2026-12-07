@@ -777,7 +777,7 @@ export function RoomDetail({ id }: { id: string }) {
           >
             Chọn lịch thuê <ArrowRight size={18} />
           </button>
-          <small>Chưa có khoản tiền nào được thu. Đây là bản mô phỏng.</small>
+          <small>Chưa có khoản tiền nào được thu.</small>
           <hr />
           <p className="small-text">
             Chọn ngày để kiểm tra phòng và thiết bị. Chủ Studio phản hồi trong 2
